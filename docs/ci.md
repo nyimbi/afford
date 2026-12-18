@@ -155,6 +155,12 @@ overflow, leaked text, broken images, axe and keyboard findings, dead links
 reached by navigation, and screenshots. It reports zero controls/forms probed
 and records `read-only: controls not probed`.
 
+Probe planning is on by default: a repeated equivalent link is HTTP-verified
+instead of clicked again. On the canary fixture at a 12-page budget this cut
+action probes from 180 to 40 (140 deduplicated, 150 HTTP checks) with the full
+canary still finding 29/29 planted defects. Disable it with
+`--no-dedupe-links` when every page instance must be clicked.
+
 Measured on the canary fixture with a 12-page budget (`scripts/bench_readonly.sh`):
 
 | mode | wall | pages | controls | forms | findings |

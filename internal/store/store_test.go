@@ -73,3 +73,18 @@ func TestReplayRestoresFindings(t *testing.T) {
 		t.Fatalf("replay restored %d pages and %d findings", len(pages), len(findings))
 	}
 }
+
+func TestViewCarriesProbeCounts(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "run.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.AddPage(model.Page{URL: "http://app.test/"})
+	st.AddProbe("http://app.test/")
+	st.AddProbe("http://app.test/")
+	pages, _, _ := st.View()
+	if len(pages) != 1 || pages[0].Probes != 2 {
+		t.Fatalf("view lost probe counts: %+v", pages)
+	}
+}

@@ -210,6 +210,9 @@ func (s *Store) EachLink(fn func(model.LinkRecord) error) error {
 func (s *Store) View() ([]model.Page, []model.Finding, []model.LinkRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for i := range s.Pages {
+		s.Pages[i].Probes = s.probes[s.Pages[i].URL]
+	}
 	return s.Pages, s.Findings, s.Links
 }
 

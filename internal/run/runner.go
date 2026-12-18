@@ -18,6 +18,7 @@ import (
 	"github.com/nyimbi/afford/internal/config"
 	"github.com/nyimbi/afford/internal/discover"
 	"github.com/nyimbi/afford/internal/model"
+	"github.com/nyimbi/afford/internal/plan"
 	"github.com/nyimbi/afford/internal/store"
 )
 
@@ -47,6 +48,8 @@ type stats struct {
 	authRedirects   int
 	controlsSkipped int
 	reprobes        int
+	deduped         int
+	linkChecks      int
 }
 
 type Runner struct {
@@ -87,6 +90,7 @@ type Runner struct {
 	a11yTemplates       map[string]bool
 	keyboardTemplates   map[string]bool
 	checkedLinks        map[string]bool
+	plan                *plan.State
 	restricted          bool
 	resumo              *Checkpoint
 	resumeVisited       map[string]bool
@@ -105,6 +109,7 @@ func New(cfg config.Config, st *store.Store, runID, baseDir string, ctx context.
 		reauthFlag: map[string]bool{}, reauthDone: map[string]bool{},
 		unstable: map[string]string{}, affordance: map[string][]string{},
 		phaseMS: map[string]int64{}, a11yTemplates: map[string]bool{}, keyboardTemplates: map[string]bool{}, checkedLinks: map[string]bool{},
+		plan: plan.NewState(),
 	}
 	runner.visitPage = runner.visit
 	return runner

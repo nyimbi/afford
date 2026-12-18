@@ -133,6 +133,7 @@ concurrency = 3
 | `text_audit` | `true` | Run the rendered-text oracle. |
 | `image_audit` | `true` | Run the broken-image oracle. |
 | `check_links` | `false` | Also HEAD/GET in-scope links the crawler did not click. |
+| `dedupe_links` | `true` | Verify a repeated equivalent link (same fingerprint and target) over HTTP instead of clicking it once per page. A failing check is promoted back to a click probe. |
 | `a11y_sample` | `0` | Run axe on the first N route templates; `0` means all. |
 | `keyboard_sample` | `0` | Run the Tab pass on the first N route templates. |
 | `keyboard_max_tabs` | `120` | Upper bound on Tab presses per page. |
@@ -419,6 +420,7 @@ Frequently used flags:
 | `--fail-on-incomplete` | Exit 3 when the run is partial. |
 | `--no-screenshot` | Skip screenshots. |
 | `--read-only` | Capture and crawl without probing controls or forms. |
+| `--no-dedupe-links` | Probe every link instance instead of verifying repeats over HTTP. |
 | `--format text\|json`, `--print-summary-json` | Machine-readable stdout result. |
 | `--github-annotations` | Write `github-annotations.txt` for GitHub Actions. |
 | `--debug-timings` | Print phase timings to stderr. |

@@ -40,7 +40,7 @@ func cmdRun(args []string) int {
 	var (
 		allowDestructive, allowDelete, allowSideEffects, noSubmit, headful, embedImages, noPrompt bool
 		visualEnabled, updateBaseline, accept, noBaseline, failOnIncomplete, noScreenshot         bool
-		discover, readOnlyRun                                                                     bool
+		discover, readOnlyRun, noDedupeLinks                                                      bool
 	)
 	var baselinePath, suppressPath string
 
@@ -80,6 +80,7 @@ func cmdRun(args []string) int {
 	fs.BoolVar(&failOnIncomplete, "fail-on-incomplete", false, "exit 3 when the run is partial")
 	fs.BoolVar(&noScreenshot, "no-screenshot", false, "skip page screenshots")
 	fs.BoolVar(&readOnlyRun, "read-only", false, "capture and crawl without probing controls or forms")
+	fs.BoolVar(&noDedupeLinks, "no-dedupe-links", false, "probe every link instance instead of verifying repeats over HTTP")
 	fs.BoolVar(&printSummaryJSON, "print-summary-json", false, "print one machine-readable result object")
 	fs.StringVar(&format, "format", "text", "console summary format: text | json")
 	fs.StringVar(&consoleFormat, "console-format", "", "alias for --format")
@@ -181,6 +182,9 @@ func cmdRun(args []string) int {
 	}
 	if seen["read-only"] {
 		cfg.Run.ReadOnly = readOnlyRun
+	}
+	if seen["no-dedupe-links"] {
+		cfg.Run.DedupeLinks = !noDedupeLinks
 	}
 	if changedRoutesFile != "" {
 		cfg.Run.ChangedRoutesFile = changedRoutesFile

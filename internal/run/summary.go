@@ -85,6 +85,7 @@ func (r *Runner) summary() model.Summary {
 		PagesFailed:   r.stats.pagesFailed,
 		ControlsTotal: r.stats.controlsTotal, ControlsProbed: r.stats.controlsProbed,
 		ControlsSkipped: r.stats.controlsSkipped, Reprobes: r.stats.reprobes,
+		ProbesDeduped: r.stats.deduped, LinkChecks: r.stats.linkChecks,
 		FormsTotal: r.stats.formsTotal, FormsProbed: r.stats.formsProbed,
 		InputsSwept: r.stats.inputsSwept, PayloadsSent: r.stats.payloadsSent,
 		Counts: counts, Totals: totals, NotTested: notTested, VisualEnabled: r.cfg.Visual.Enabled,

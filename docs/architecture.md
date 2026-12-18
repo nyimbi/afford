@@ -180,6 +180,19 @@ template. When a budget stops a URL, the reason is counted and appears in the
 report's not-tested list. A crawl that silently stops at 200 pages is a crawl
 nobody can interpret.
 
+## Probe planning
+
+Before a page's controls are dispatched, `planControls` claims each in-scope
+link's equivalence key (`element fingerprint + resolved target`) in a run-wide
+`plan.State`. The first owner is probed normally. A repeat is verified with a
+bounded HTTP GET using the session headers: a healthy response is skipped and
+recorded as `equivalent link verified`, while a 4xx/5xx or transport error is
+promoted back to a click probe so the defect stays attributed to that page.
+Destructive controls are planned out entirely and still probe last. The plan is
+decided before dispatch, so serial and parallel probing share one decision.
+`[run] dedupe_links = false` or `--no-dedupe-links` restores per-instance
+probing.
+
 ## Read-only mode
 
 `[run] read_only` stops after capture and link discovery on each page: no

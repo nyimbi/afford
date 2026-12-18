@@ -2,9 +2,12 @@ package run
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mxschmitt/playwright-go"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/nyimbi/afford/internal/oracles"
 	"github.com/nyimbi/afford/internal/pass"
 	"github.com/nyimbi/afford/internal/payloads"
+	"github.com/nyimbi/afford/internal/plan"
 	"github.com/nyimbi/afford/internal/probe"
 )
 
@@ -38,6 +42,7 @@ func (r *Runner) probeControls(
 			ordered = append(ordered, el)
 		}
 	}
+	ordered = r.planControls(ordered, url)
 	ordered = append(ordered, guarded...)
 
 	if r.cfg.Limits.ProbeConcurrency <= 1 || len(ordered) <= 1 {
@@ -45,6 +50,88 @@ func (r *Runner) probeControls(
 		return
 	}
 	r.probeControlsParallel(url, depth, scanResult, ordered, discovered)
+}
+
+// planControls replaces repeated equivalent links with an HTTP check. A check
+// that fails promotes the link back to a click probe, so a defect is still
+// attributed to this page instead of being silently skipped.
+func (r *Runner) planControls(controls []model.Element, pageURL string) []model.Element {
+	if !r.cfg.Run.DedupeLinks {
+		return controls
+	}
+	out := make([]model.Element, 0, len(controls))
+	for _, el := range controls {
+		if el.Tag != "a" || !el.Visible || el.Disabled || el.Href == "" {
+			out = append(out, el)
+			continue
+		}
+		if payloads.DestructiveKind(el, r.cfg.Safety.ExtraDestructive) != "" {
+			out = append(out, el)
+			continue
+		}
+		target := discover.Absolute(pageURL, el.Href)
+		if target == "" || !discover.InScope(target, r.cfg) {
+			out = append(out, el)
+			continue
+		}
+		owner, first := r.plan.Claim(plan.LinkKey(el.Fingerprint, target), pageURL)
+		if first {
+			out = append(out, el)
+			continue
+		}
+		r.mu.Lock()
+		budgetLeft := r.stats.linkChecks < r.cfg.Limits.MaxLinkChecks
+		r.mu.Unlock()
+		if !budgetLeft {
+			out = append(out, el)
+			continue
+		}
+		status, err := r.httpCheck(target)
+		r.mu.Lock()
+		r.stats.linkChecks++
+		r.mu.Unlock()
+		if err != nil || status >= 400 {
+			r.bump(r.notTested, "equivalent link promoted to probe", 1)
+			out = append(out, el)
+			continue
+		}
+		r.mu.Lock()
+		r.stats.deduped++
+		r.mu.Unlock()
+		r.bump(r.notTested, "equivalent link verified: "+target+" (probed on "+owner+")", 1)
+	}
+	return out
+}
+
+func (r *Runner) httpCheck(target string) (int, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	for k, v := range r.session.Headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		head, herr := http.NewRequest(http.MethodHead, target, nil)
+		if herr != nil {
+			return resp.StatusCode, nil
+		}
+		for k, v := range r.session.Headers {
+			head.Header.Set(k, v)
+		}
+		if hresp, herr := client.Do(head); herr == nil {
+			_ = hresp.Body.Close()
+			return hresp.StatusCode, nil
+		}
+	}
+	return resp.StatusCode, nil
 }
 
 type controlResult struct {

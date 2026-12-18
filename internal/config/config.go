@@ -205,6 +205,9 @@ type RunConfig struct {
 	TextAudit      bool `toml:"text_audit"`
 	ImageAudit     bool `toml:"image_audit"`
 	CheckLinks     bool `toml:"check_links"`
+	// DedupeLinks verifies a repeated equivalent link over HTTP instead of
+	// clicking it once per page.
+	DedupeLinks bool `toml:"dedupe_links"`
 	// Audit sampling; 0 means every unique template.
 	A11ySample      int      `toml:"a11y_sample"`
 	KeyboardSample  int      `toml:"keyboard_sample"`
@@ -375,7 +378,7 @@ func Default() Config {
 			Reveal: 4, ScrollSteps: 5, A11y: true, Keyboard: true,
 			WaitIntervalMS: 1000, Screenshot: true, ScrollCapture: true,
 			StabilityCheck: true, TextAudit: true, ImageAudit: true,
-			KeyboardMaxTabs: 120, ScrollWaitMS: 250, ActionSettleMS: 1000,
+			KeyboardMaxTabs: 120, ScrollWaitMS: 250, ActionSettleMS: 1000, DedupeLinks: true,
 			MaxRoutesFromDiff: 50,
 			AxeTags:           []string{"wcag2a", "wcag2aa", "wcag21a", "wcag21aa"},
 		},

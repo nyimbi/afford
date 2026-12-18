@@ -442,6 +442,8 @@ type Summary struct {
 	ControlsProbed  int       `json:"controls_probed"`
 	ControlsSkipped int       `json:"controls_skipped"`
 	Reprobes        int       `json:"reprobes,omitempty"`
+	ProbesDeduped   int       `json:"probes_deduped,omitempty"`
+	LinkChecks      int       `json:"link_checks,omitempty"`
 	FormsTotal      int       `json:"forms_total"`
 	FormsProbed     int       `json:"forms_probed"`
 	InputsSwept     int       `json:"inputs_swept"`
