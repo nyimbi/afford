@@ -139,6 +139,16 @@ At the artifact root:
 - `.afford/latest` — symlink to the newest run directory where supported
 - `.afford/history.jsonl` — one line per run and its movement
 
+## Agent observation after a run
+
+```sh
+afford serve --out artifacts/afford
+```
+
+The printed URL is a read-only, tokenized guide. It exposes run summaries,
+`run.jsonl` by byte offset, a long-poll `wait`, and screenshots. It never starts
+a browser or mutates a run. Each run also writes `agent.md` beside its report.
+
 ## Machine-readable console output
 
 ```sh

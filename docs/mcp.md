@@ -11,6 +11,13 @@ The server starts no browser until the first tool call. That call also establish
 session; credentials come from the environment of the process that launches the server,
 never from tool arguments (those land in the host's transcript).
 
+## Read-only alternative
+
+For watching runs rather than driving them, `afford serve --out .afford` prints
+a tokenized read-only HTTP guide. It offers run summaries, `run.jsonl` by byte
+offset, a long-poll `wait`, screenshots and activity. It never starts a browser
+or mutates the app; mutation stays with the MCP tools and CLI grants.
+
 ## Tools
 
 | tool | mutates? | use it for |

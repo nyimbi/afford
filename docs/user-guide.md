@@ -847,6 +847,37 @@ points off-origin is one finding with a list of the pages carrying it.
 `afford crawl_site` over MCP returns the same inventory as `skipped_links`, capped
 at 50 records, plus `link_counts` by disposition.
 
+## Watching a run over HTTP
+
+```sh
+afford serve --out .afford
+# afford serve: http://127.0.0.1:54321/<token>/
+```
+
+The URL is tokenized and read-only. It is also printed by `afford serve` and
+described in every run's `agent.md`.
+
+| endpoint | meaning |
+|---|---|
+| `status` | service, version, output root, read-only flag, run count |
+| `runs` | recent runs |
+| `runs/<id>` | summary, pages, findings and links |
+| `runs/<id>/summary` | summary JSON |
+| `runs/<id>/events?since=N&limit=M` | complete JSONL events from byte offset N |
+| `runs/<id>/wait?since=N&timeout=S&pattern=...` | long-poll for events, a match, finish or timeout |
+| `runs/<id>/screenshot?path=...` | PNG inside the run directory |
+| `activity` | recent reads, token redacted |
+
+Offsets are bytes in `run.jsonl`; the `X-Offset` header and the final
+`[offset N]` line carry the next value. A partial final line is never returned.
+`wait` returns `[events]`, `[matched: ...]`, `[finished]`, `[idle ...]` or
+`[timeout ...]`.
+
+The server has no mutating endpoint. It binds loopback by default; a
+non-loopback `--listen` requires `--allow-remote`. `--socket PATH` serves on a
+mode-0600 Unix socket. Wrong tokens return 403; ten wrong tokens in ten minutes
+lock the server for ten minutes.
+
 ## MCP: letting an agent check a page
 
 ```sh

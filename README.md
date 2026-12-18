@@ -16,6 +16,7 @@ afford validate --config afford.toml        # config, profile, URL, mutation gua
 afford doctor --config afford.toml          # browser, app and output checks
 afford run --config afford.toml
 afford run --profile ci-smoke --config afford.toml   # fast PR gate
+afford serve --out .afford                  # read-only HTTP view for agents
 ```
 
 Prebuilt binaries for Linux (x86-64, arm64), macOS (Intel, Apple silicon) and
@@ -95,6 +96,11 @@ Under `.afford/runs/<run-id>/`:
 - `results.sarif`: SARIF 2.1.0 for code scanning uploads
 - `run.jsonl`: the append-only event log the report is built from
 - `screenshots/`: full-page PNG per page, with password fields masked
+
+`agent.md` is a paste-ready, read-only observation card for the run, including
+the `afford serve` and `afford mcp` entry points. `afford serve` exposes the run
+tree over a tokenized HTTP API with event offsets, long-poll waits, screenshots
+and activity. It never starts a browser or mutates a run.
 
 `report.html` leads with severity counts and, past eight findings, a **Start here**
 list of the three worst with their first piece of evidence. Then the findings table:
@@ -214,6 +220,19 @@ history.
 - `[visual]` baseline settings
 
 The [user guide](docs/user-guide.md) documents every key.
+
+## Watch a run: read-only HTTP
+
+```sh
+afford serve --out .afford
+# afford serve: http://127.0.0.1:54321/<token>/
+```
+
+The printed URL is the guide. It offers `status`, `runs`, `runs/<id>`,
+`events?since=<offset>`, `wait?since=<offset>&timeout=60`, screenshots and
+`activity`. The server is read-only, binds loopback by default, and requires
+`--allow-remote` for a network address. `--socket PATH` serves on a mode-0600
+Unix socket instead.
 
 ## MCP: let an agent check one page
 

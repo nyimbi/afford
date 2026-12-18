@@ -198,3 +198,28 @@ func TestLatestSymlinkFailureDoesNotFailTheRun(t *testing.T) {
 		t.Fatalf("symlink warning missing from summary: %+v", got)
 	}
 }
+
+func TestAgentCardIsReadOnlyAndPasteReady(t *testing.T) {
+	dir := t.TempDir()
+	runDir := dir + "/runs/agent-card"
+	os.MkdirAll(runDir, 0o755)
+	st, err := store.Open(runDir + "/run.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	summary := model.Summary{RunID: "agent-card", BaseURL: "http://app.test", Counts: map[model.Severity]int{model.Major: 1}}
+	if _, err := Write(st, summary.RunID, runDir, summary, false); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := os.ReadFile(runDir + "/agent.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(blob)
+	for _, needle := range []string{"# afford run agent-card", "read-only", "afford serve", "afford mcp"} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("agent card missing %q:\n%s", needle, text)
+		}
+	}
+}

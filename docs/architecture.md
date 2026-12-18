@@ -68,6 +68,7 @@ not finished.
 | `internal/store` | Append-only JSONL log and in-memory replay. | `model` |
 | `internal/report` | HTML, JSON, JUnit and Markdown writers. | `model`, `store` |
 | `internal/mcpserver` | MCP tools, lazy browser and session, tool schemas. | `check`, `run`, `report`, `store`, `auth`, `browser` |
+| `internal/observe` | Read-only HTTP view of run artifacts: tokenized guide, event offsets, long-poll wait, screenshots, activity. | `history`, `model`, `report` |
 
 The dependency direction points inward. `model` and `config` know nothing about
 the browser. `oracles` knows nothing about Playwright. `report` reads the store
@@ -415,6 +416,16 @@ a page's second defect.
 
 Artifacts are written before the exit code is decided. A run that finds critical
 issues still leaves a full report for the person who has to fix them.
+
+## Observation server
+
+`afford serve` is a second read-only entry point over the same artifacts. It
+serves a tokenized guide, run list and summary, `run.jsonl` slices by byte
+offset, a long-poll `wait` with explicit reasons, PNGs confined to the run
+directory, and an in-memory activity feed. It has no mutating route. The default
+bind is loopback; a non-loopback listen requires `--allow-remote`, and
+`--socket` is the local Unix-socket alternative. Tokens are never written into
+run artifacts or activity entries.
 
 ## MCP server
 
