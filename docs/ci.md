@@ -3,29 +3,111 @@
 afford is designed to sit after your unit tests and before you call a deploy good.
 The contract is the exit code plus the artifacts, never log scraping.
 
-## Local CI (`llocal-ci`)
+## Fast PR gate, nightly full gate
 
-This repository has no hosted CI. Gates live in `ci.toml` and run on the machine the code is written on:
+| target | what it runs | typical use |
+|---|---|---|
+| `make canary-smoke` | small fixture slice, `ci-smoke` profile, core defects + artifact contract | every PR |
+| `make canary` | full fixture crawl with every planted defect | nightly / release (`llocal-ci --tier e2e`) |
+| `make mcp-smoke` | JSON-RPC over stdio against the shipped binary | every PR |
+
+Local CI (`llocal-ci`) gates live in `ci.toml`. The default tier includes
+`canary-smoke`; the full `canary` gate is `tier = "e2e"`.
+
+Every gate declares a `falsify` mutation. `require_falsification = true` refuses a
+gate nobody has watched fail.
+
+## Profiles
+
+Use a profile instead of hand-tuning budgets, then override only what you need:
 
 ```sh
-llocal-ci --tier fast      # gofmt, vet, build, tests
-llocal-ci                  # the above plus canary and mcp-smoke
-llocal-ci --only canary    # one gate
-make ci                    # the same, so the project has one entry point
+afford run --profile ci-smoke --config afford.toml
+afford run --profile ci-standard --config afford.toml
 ```
 
-Every gate declares a `falsify` mutation: a small edit that must make the gate fail. `llocal-ci --falsify` runs the gate on a clean copy first, applies the mutation, and requires a non-zero exit. A gate with no current proof is reported as UNPROVEN, and this repo sets `require_falsification = true` so an unproven gate exits 2 instead of shipping.
+- `thorough` — current defaults; maximum coverage.
+- `ci-standard` — 100 pages, depth 3, concurrency 6, shorter settle, keyboard cap 60.
+- `ci-smoke` — 25 pages, depth 2, concurrency 6, no a11y/keyboard/scroll capture,
+  short settle, fails on incomplete by default.
 
-`canary` is the slow gate (about 48 minutes: it starts `fixtures/canary`, runs afford against it, and asserts every planted defect is found. Run it with `--only canary` while iterating.
+Explicit CLI flags always override the profile.
 
-### Gating a deployed environment
+## GitHub Actions example
 
-`afford run` is the CI step. Point it at a preview URL and gate on the exit code:
+```yaml
+name: afford
+on: [pull_request]
+jobs:
+  afford:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - name: Install browser and system deps
+        run: |
+          go build -o bin/afford ./cmd/afford
+          ./bin/afford install
+          npx --yes playwright install-deps chromium
+      - name: Validate configuration
+        run: ./bin/afford validate --config afford.toml --profile ci-smoke
+      - name: Check the preview
+        env:
+          AFFORD_USERNAME: ${{ secrets.AFFORD_USERNAME }}
+          AFFORD_PASSWORD: ${{ secrets.AFFORD_PASSWORD }}
+        run: |
+          ./bin/afford run --config afford.toml --profile ci-smoke \
+            --wait-timeout 120 --no-prompt --fail-on critical --fail-on-incomplete \
+            --out artifacts/afford --print-summary-json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: afford
+          path: artifacts/afford
+```
+
+## Container recipe
+
+Pin the Playwright image to the browser build Playwright-Go expects, then copy the
+binary in:
+
+```dockerfile
+FROM mcr.microsoft.com/playwright:v1.55.0-jammy
+WORKDIR /app
+COPY bin/afford /usr/local/bin/afford
+ENTRYPOINT ["afford"]
+```
+
+The system image is what makes rendering and visual baselines reproducible; a
+Chromium baseline must not be compared against a WebKit render. `run.browser` is
+part of the baseline key.
+
+## Diagnose before you crawl
 
 ```sh
-./bin/afford run --base-url "$PREVIEW_URL" --config afford.toml \
-  --no-prompt --out artifacts/afford --fail-on critical --timeout 900
+afford validate --config afford.toml --profile ci-smoke
+afford doctor --config afford.toml --profile ci-smoke
 ```
+
+`validate` checks the config, profile, URL and mutation guard. `doctor` launches
+the browser, checks the app over HTTP and verifies the output directory is
+writable. Both exit non-zero on failure and never prompt.
+
+## Wait for the preview deployment
+
+```sh
+afford run --config afford.toml --profile ci-smoke \
+  --wait-timeout 120 --wait-interval-ms 1000 \
+  --wait-for-url "$PREVIEW_URL/health" \
+  --no-prompt --fail-on critical --fail-on-incomplete \
+  --out artifacts/afford --print-summary-json
+```
+
+The app is polled before the browser starts. A response below HTTP 500 counts as
+ready; 5xx and connection failures are retried until the timeout. Failure exits 3
+before the browser starts.
 
 ## Exit codes
 
@@ -34,31 +116,56 @@ Every gate declares a `falsify` mutation: a small edit that must make the gate f
 | 0 | clean | proceed |
 | 1 | findings at or above `--fail-on` | fail the job, publish the report |
 | 2 | bad flags or config | fail fast; the tool did not run |
-| 3 | run could not complete | fail; check browser install and credentials |
+| 3 | run could not complete | fail; check browser install, credentials, app readiness, timeout or incomplete coverage |
 
-## Things that make CI runs trustworthy
+A zero-page run exits 3. A deadline timeout exits 3 after writing artifacts. With
+`--fail-on-incomplete`, a run that hit a page/depth budget also exits 3.
 
-- **`--no-prompt`** makes a missing credential a hard failure instead of a hang.
-- **`--timeout`** is a wall clock, not a per-page budget: the crawl stops, the
-  report is written from what was captured, and the exit code reflects the
-  findings so far.
-- **A zero-page run exits 3.** Nothing captured is not a pass.
-- **The JUnit file marks blocker/critical/major findings as failures** and the
-  rest as system output, so a strict reporter does not fail on `E_NO_TITLE`.
-- **Artifacts are written before the exit code is decided**, including on partial
-  runs.
-- **`--fail-on never`** is for the tool's own canary, never for an application.
+## Artifacts
 
-## Recommended placement
+Under `.afford/runs/<run-id>/`:
 
-Run against a preview deployment with disposable data. Against production, use
-`--no-submit` and `--max-pages` low; the tool will still catch broken routes,
-dead controls, and console errors without writing anything.
+- `report.html`, `report.json`, `summary.json`
+- `summary.md`
+- `junit.xml`
+- `results.sarif`
+- `run.jsonl`
+- `screenshots/`
+- `github-annotations.txt` when `--github-annotations` is set
 
-Deletion and other irreversible actions stay off unless granted: `--allow-delete` for
-delete/erase controls, `--allow-side-effects` for pay/send/publish/logout/approve, or
-`--allow-destructive` for both. Do not grant them unless the database can be thrown away.
+At the artifact root:
 
-## SARIF
+- `.afford/latest.json` — stable pointer to the newest run
+- `.afford/latest` — symlink to the newest run directory where supported
+- `.afford/history.jsonl` — one line per run and its movement
 
-Each run writes `results.sarif` next to `report.json`, for any consumer that reads SARIF 2.1.0.
+## Machine-readable console output
+
+```sh
+afford run --format json ...
+# or, while keeping the human summary:
+afford run --print-summary-json ...
+```
+
+The object is `{"exit_code":N,"run_id":"...","run_dir":"...","summary":{...}}`.
+
+## CI-safe settings
+
+- `--no-prompt` makes a missing credential a hard failure instead of a hang.
+- `--timeout` is a wall clock, not a per-page budget.
+- `--fail-on never` is for the tool's own canary, never for an application.
+- Against production, use `--no-submit` and a low `--max-pages`; still expect GETs
+  and link checks.
+- Deletion and other irreversible actions stay off unless granted.
+
+## Sharding and merging
+
+```sh
+afford run --shard-index 0 --shard-total 2 --profile ci-standard ...
+afford run --shard-index 1 --shard-total 2 --profile ci-standard ...
+afford merge --runs runs/a,runs/b --out artifacts/afford
+```
+
+Shard assignment is deterministic by URL hash, so two shards cover disjoint URL
+sets. `merge` writes a combined report and recalculates counts from the merged
+findings.

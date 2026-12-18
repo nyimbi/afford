@@ -18,6 +18,10 @@ import (
 	"github.com/nyimbi/afford/sources"
 )
 
+// AxeVersion is the bundled axe-core release. It is reported with each run so a
+// rule change is attributable to a version, not to the app under test.
+const AxeVersion = "4.10.2"
+
 // InitScript records promise rejections nothing handled. It must be installed
 // before any page script runs.
 const InitScript = `
@@ -171,16 +175,21 @@ type axeViolation struct {
 }
 
 // Axe injects axe-core and runs the bounded rule subset on the main document.
-func Axe(page playwright.Page, pageURL string) ([]model.Finding, error) {
+func Axe(page playwright.Page, pageURL string, tags []string) ([]model.Finding, error) {
 	if _, err := page.Evaluate(sources.AxeJS); err != nil {
 		return nil, fmt.Errorf("inject axe: %w", err)
 	}
 	values, _ := json.Marshal(axeRules)
+	runOnly := fmt.Sprintf(`{type: 'rule', values: %s}`, values)
+	if len(tags) > 0 {
+		tagJSON, _ := json.Marshal(tags)
+		runOnly = fmt.Sprintf(`{type: 'tag', values: %s}`, tagJSON)
+	}
 	raw, err := page.Evaluate(fmt.Sprintf(`async () => {
-		const r = await axe.run(document, {runOnly: {type: 'rule', values: %s}, resultTypes: ['violations']});
+		const r = await axe.run(document, {runOnly: %s, resultTypes: ['violations']});
 		return r.violations.map(v => ({id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl,
 			nodes: v.nodes.slice(0, 5).map(n => ({target: n.target, html: (n.html || '').slice(0, 200)}))}));
-	}`, values))
+	}`, runOnly))
 	if err != nil {
 		return nil, fmt.Errorf("axe.run: %w", err)
 	}

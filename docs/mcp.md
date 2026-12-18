@@ -18,10 +18,13 @@ never from tool arguments (those land in the host's transcript).
 | `inspect_page` | no | status, title, console errors, uncaught exceptions, failed requests, blank/error render, overflow, control inventory, screenshot |
 | `check_page` | clicks, fills, uploads a fixture file, captures popups; submits only with `submit=true` | the full affordance check on one page |
 | `crawl_site` | same, bounded by `max_pages` | a whole-site sweep with an HTML/JSON/JUnit report |
+| `start_crawl` | same, in the background | long sweeps without blocking the agent |
+| `get_job` | no | poll a `start_crawl` job |
+| `cancel_job` | no | cancel a running job |
 
 `check_page` arguments: `url`, `read_only`, `submit`, `depth` (`smoke`/`standard`/`deep`),
-`no_screenshot`, `max_controls`. `crawl_site`: `max_pages` (default 25), `max_depth`
-(default 2), `depth`, `submit`.
+`no_screenshot`, `max_controls`. `crawl_site` and `start_crawl`: `max_pages` (default 25),
+`max_depth` (default 2), `depth`, `submit`. `get_job` and `cancel_job` take `id`.
 
 Every result carries `structuredContent` (findings sorted worst-first, counts, probe
 counts, `load_ms`, `settled_ms`, screenshot path) and a short text digest an agent can
@@ -76,8 +79,9 @@ An agent does not get a wider blast radius than a human running the CLI:
   at `http://169.254.169.254/` or an internal admin panel. `--allow-any-host` drops that
   gate; do not use it on a server an LLM can drive.
 - **No prompts.** A missing credential is an error the agent can report, not a hang.
-- **One browser, serialized probes.** Concurrent probes against one app produce
-  unattributable evidence; the checker takes a lock.
+- **One browser, serialized probes.** Concurrent checks against one app produce
+  unattributable evidence; page checks take a lock and crawls share a crawl lock.
+  Crawl jobs run in the background so an agent can poll without blocking.
 - **Uploads use fixtures the operator chose.** A file input receives a file from
   `[uploads]` or a synthesized sample matching `accept`; an agent cannot name a host path.
 - **Popups are captured, not driven.** A page opened in a new tab is settled, scanned,

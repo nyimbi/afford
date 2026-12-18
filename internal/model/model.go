@@ -386,8 +386,20 @@ type Observation struct {
 	Occluded        bool            `json:"occluded,omitempty"`
 	Popups          int             `json:"popups,omitempty"`
 	DurationMS      int             `json:"duration_ms"`
-	Extra           map[string]any  `json:"extra,omitempty"`
-	PopupResults    []PopupResult   `json:"popup_results,omitempty"`
+	// Known facts an oracle reads. Extra is only for debug data nobody branches on.
+	TextSample         string         `json:"text_sample,omitempty"`
+	OverflowX          bool           `json:"overflow_x,omitempty"`
+	ScrollWidth        int            `json:"scroll_width,omitempty"`
+	ViewportWidth      int            `json:"viewport_width,omitempty"`
+	InteractiveCount   int            `json:"interactive_count,omitempty"`
+	UploadError        string         `json:"upload_error,omitempty"`
+	PopupURLs          []string       `json:"popup_urls,omitempty"`
+	PopupCaptureMissed []string       `json:"popup_capture_missed,omitempty"`
+	Revealed           []Element      `json:"revealed,omitempty"`
+	PayloadLabel       string         `json:"payload_label,omitempty"`
+	PayloadValue       string         `json:"payload_value,omitempty"`
+	Extra              map[string]any `json:"extra,omitempty"`
+	PopupResults       []PopupResult  `json:"popup_results,omitempty"`
 }
 
 // ErrorRequests returns requests that failed or returned 4xx/5xx.
@@ -420,6 +432,7 @@ type Page struct {
 type Summary struct {
 	RunID           string    `json:"run_id"`
 	BaseURL         string    `json:"base_url"`
+	Profile         string    `json:"profile,omitempty"`
 	StartedAt       time.Time `json:"started_at"`
 	FinishedAt      time.Time `json:"finished_at"`
 	PagesDiscovered int       `json:"pages_discovered"`
@@ -428,18 +441,31 @@ type Summary struct {
 	ControlsTotal   int       `json:"controls_total"`
 	ControlsProbed  int       `json:"controls_probed"`
 	ControlsSkipped int       `json:"controls_skipped"`
+	Reprobes        int       `json:"reprobes,omitempty"`
 	FormsTotal      int       `json:"forms_total"`
 	FormsProbed     int       `json:"forms_probed"`
 	InputsSwept     int       `json:"inputs_swept"`
 	PayloadsSent    int       `json:"payloads_sent"`
 	// Counts holds the findings that can fail the run. Totals holds all of them.
-	Counts        map[Severity]int `json:"counts"`
-	Totals        map[Severity]int `json:"totals,omitempty"`
-	NotTested     []string         `json:"not_tested"`
-	VisualEnabled bool             `json:"visual_enabled"`
-	Baseline      *BaselineSummary `json:"baseline,omitempty"`
-	Unconfirmed   int              `json:"unconfirmed,omitempty"`
-	Suppressed    int              `json:"suppressed,omitempty"`
+	Counts              map[Severity]int `json:"counts"`
+	Totals              map[Severity]int `json:"totals,omitempty"`
+	NotTested           []string         `json:"not_tested"`
+	VisualEnabled       bool             `json:"visual_enabled"`
+	Baseline            *BaselineSummary `json:"baseline,omitempty"`
+	Unconfirmed         int              `json:"unconfirmed,omitempty"`
+	Confirmed           int              `json:"confirmed,omitempty"`
+	Suppressed          int              `json:"suppressed,omitempty"`
+	Partial             bool             `json:"partial,omitempty"`
+	PartialReason       string           `json:"partial_reason,omitempty"`
+	WaitedMS            int64            `json:"waited_ms,omitempty"`
+	DeadlineReached     bool             `json:"deadline_reached,omitempty"`
+	Incomplete          bool             `json:"incomplete,omitempty"`
+	CoverageWarnings    []string         `json:"coverage_warnings,omitempty"`
+	AuthRefreshes       int              `json:"auth_refreshes,omitempty"`
+	AuthRefreshFailures int              `json:"auth_refresh_failures,omitempty"`
+	AxeVersion          string           `json:"axe_version,omitempty"`
+	PhaseMS             map[string]int64 `json:"phase_ms,omitempty"`
+	AuditMS             map[string]int64 `json:"audit_ms,omitempty"`
 }
 
 // BaselineEntry is one accepted finding.

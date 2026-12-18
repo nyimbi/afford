@@ -65,13 +65,10 @@ type focusState struct {
 // The pass starts from the top of the document and presses Tab at most
 // len(wanted)+8 times (capped at 120): every control gets a chance and a trap
 // is detected by the budget running out with the same elements cycling.
-func Keyboard(page playwright.Page, pageURL string, wanted []model.Element) []model.Finding {
-	budget := len(wanted) + 8
-	if budget > 120 {
-		budget = 120
-	}
+func Keyboard(page playwright.Page, pageURL string, wanted []model.Element, maxTabs int) ([]model.Finding, []string) {
+	budget := keyboardBudget(len(wanted), maxTabs)
 	if len(wanted) == 0 {
-		return nil
+		return nil, nil
 	}
 	_, _ = page.Evaluate("() => { window.scrollTo(0,0); if (document.activeElement) document.activeElement.blur(); }")
 	order := []focusState{}
@@ -79,21 +76,36 @@ func Keyboard(page playwright.Page, pageURL string, wanted []model.Element) []mo
 	var stuck string
 	prevKey := ""
 	repeat := 0
+	sawOpaque := false
+	var notes []string
+	dialogSeen := map[string]bool{}
 	for i := 0; i < budget; i++ {
 		if err := page.Keyboard().Press("Tab"); err != nil {
-			return nil
+			return nil, notes
 		}
 		st, err := eval[*focusState](page, focusProbeJS)
 		if err != nil || st == nil {
 			continue
 		}
 		if st.Opaque {
+			sawOpaque = true
+			if len(notes) == 0 {
+				notes = append(notes, "keyboard_audit_opaque_frame")
+			}
 			prevKey, repeat = "", 0
 			continue
 		}
+		if st.InDialog {
+			// A modal dialog traps focus by design. Once focus cycles inside it,
+			// the pass has seen what the dialog offers; it is not a page trap.
+			if dialogSeen[st.Key] {
+				break
+			}
+			dialogSeen[st.Key] = true
+		}
 		if st.Key == prevKey {
 			repeat++
-			if repeat >= 3 {
+			if repeat >= 3 && !st.InDialog {
 				stuck = st.Name
 				break
 			}
@@ -113,10 +125,15 @@ func Keyboard(page playwright.Page, pageURL string, wanted []model.Element) []mo
 	}
 
 	var out []model.Finding
-	if stuck != "" || (len(order) > 0 && len(order) < len(wanted)/2 && counts[order[len(order)-1].Key] > 2) {
+	if shouldReportTrap(stuck, order, len(wanted), sawOpaque, counts) {
 		f := model.NewFinding("E_KEYBOARD_TRAP", pageURL)
 		f.Element = stuck
 		f.Evidence = []string{fmt.Sprintf("Tab stopped advancing after %d distinct stops; the page has %d interactive controls", len(order), len(wanted))}
+		if len(order) > 0 {
+			f.Evidence = append(f.Evidence,
+				"first stop: "+order[0].Tag+" “"+order[0].Name+"”",
+				"last stop: "+order[len(order)-1].Tag+" “"+order[len(order)-1].Name+"”")
+		}
 		f.Detail["stops"] = len(order)
 		f.Detail["controls"] = len(wanted)
 		out = append(out, f)
@@ -162,5 +179,27 @@ func Keyboard(page playwright.Page, pageURL string, wanted []model.Element) []mo
 		f.Evidence = []string{fmt.Sprintf("%d focused control(s) changed no outline, shadow, border or colour: %v", len(unmarked), shown)}
 		out = append(out, f)
 	}
-	return out
+	return out, notes
+}
+
+func keyboardBudget(wanted, maxTabs int) int {
+	budget := wanted + 8
+	cap := 120
+	if maxTabs > 0 {
+		cap = maxTabs
+	}
+	if budget > cap {
+		budget = cap
+	}
+	return budget
+}
+
+func shouldReportTrap(stuck string, order []focusState, wanted int, sawOpaque bool, counts map[string]int) bool {
+	if sawOpaque {
+		return false
+	}
+	if stuck != "" {
+		return true
+	}
+	return len(order) > 0 && len(order) < wanted/2 && counts[order[len(order)-1].Key] > 2
 }

@@ -1,4 +1,4 @@
-.PHONY: build test vet canary mcp-smoke ci release install fmt clean
+.PHONY: build test vet canary canary-smoke mcp-smoke ci release install fmt clean
 
 build:
 	go build -o bin/afford ./cmd/afford
@@ -14,6 +14,9 @@ fmt:
 
 canary: build
 	./scripts/canary.sh
+
+canary-smoke: build
+	./scripts/canary_smoke.sh
 
 mcp-smoke: build
 	./scripts/mcp_smoke.sh

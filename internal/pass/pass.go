@@ -4,13 +4,16 @@
 package pass
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	"github.com/mxschmitt/playwright-go"
 
 	"github.com/nyimbi/afford/internal/audit"
 	"github.com/nyimbi/afford/internal/browser"
 	"github.com/nyimbi/afford/internal/config"
+	"github.com/nyimbi/afford/internal/discover"
 	"github.com/nyimbi/afford/internal/model"
 	"github.com/nyimbi/afford/internal/oracles"
 	"github.com/nyimbi/afford/internal/probe"
@@ -27,6 +30,13 @@ func Visible(controls []model.Element) []model.Element {
 	return out
 }
 
+// AuditOptions decides whether the two expensive page audits run for this page.
+// The runner samples by template; the one-page checker runs both when enabled.
+type AuditOptions struct {
+	A11y     bool
+	Keyboard bool
+}
+
 // Capture evaluates a freshly loaded page: transport status, console and
 // exceptions, render health, and the inventory oracles over its controls. The
 // returned observation is what the capture-time findings were computed from.
@@ -38,7 +48,8 @@ func Capture(
 	authRedirect bool,
 	load probe.Load,
 	scan model.ScanResult,
-) (model.Observation, []model.Finding) {
+	audits AuditOptions,
+) (model.Observation, []model.Finding, map[string]int64, []string) {
 	visible := Visible(scan.Controls)
 	textSample, _ := page.Evaluate("() => (document.body ? document.body.innerText : '').slice(0, 1500)")
 	sample, _ := textSample.(string)
@@ -48,25 +59,24 @@ func Capture(
 	}
 	snap := collector.SnapshotCopy()
 	obs := model.Observation{
-		URLBefore:       pageURL,
-		URLAfter:        finalURL,
-		Title:           scan.Title,
-		Status:          status,
-		BodyLen:         scan.BodyLen,
-		Requests:        snap.Requests,
-		ConsoleErrors:   snap.ConsoleErrors,
-		ConsoleWarnings: snap.ConsoleWarnings,
-		PageErrors:      snap.PageErrors,
-		Dialogs:         snap.Dialogs,
-		Extra: map[string]any{
-			"overflow_x":        scan.OverflowX,
-			"scroll_width":      scan.ScrollWidth,
-			"viewport_width":    scan.ViewportWidth,
-			"text_sample":       sample,
-			"interactive_count": len(visible),
-			"auth_redirect":     authRedirect,
-		},
+		URLBefore:        pageURL,
+		URLAfter:         finalURL,
+		Title:            scan.Title,
+		Status:           status,
+		BodyLen:          scan.BodyLen,
+		Requests:         snap.Requests,
+		ConsoleErrors:    snap.ConsoleErrors,
+		ConsoleWarnings:  snap.ConsoleWarnings,
+		PageErrors:       snap.PageErrors,
+		Dialogs:          snap.Dialogs,
+		TextSample:       sample,
+		OverflowX:        scan.OverflowX,
+		ScrollWidth:      scan.ScrollWidth,
+		ViewportWidth:    scan.ViewportWidth,
+		InteractiveCount: len(visible),
 	}
+	auditMS := map[string]int64{}
+	var notes []string
 	findings := oracles.Evaluate(obs, pageURL, "capture", nil)
 	for i := range findings {
 		if len(findings[i].Evidence) == 0 {
@@ -81,16 +91,28 @@ func Capture(
 		f.Detail["still_limited"] = load.StillLimited
 		findings = append(findings, f)
 	}
-	findings = append(findings, audit.RenderedText(page, pageURL)...)
-	findings = append(findings, audit.BrokenImages(page, pageURL)...)
-	findings = append(findings, audit.Rejections(page, pageURL)...)
-	if cfg.Run.A11y {
-		if axe, err := audit.Axe(page, pageURL); err == nil {
-			findings = append(findings, axe...)
-		}
+	if cfg.Run.TextAudit {
+		findings = append(findings, audit.RenderedText(page, pageURL)...)
 	}
-	if cfg.Run.Keyboard {
-		findings = append(findings, audit.Keyboard(page, pageURL, tabbable(visible))...)
+	if cfg.Run.ImageAudit {
+		findings = append(findings, audit.BrokenImages(page, pageURL)...)
+	}
+	findings = append(findings, audit.Rejections(page, pageURL)...)
+	if audits.A11y && cfg.Run.A11y {
+		started := time.Now()
+		if axe, err := audit.Axe(page, pageURL, cfg.Run.AxeTags); err == nil {
+			findings = append(findings, axe...)
+		} else {
+			notes = append(notes, axeFailureNotes(err)...)
+		}
+		auditMS["axe"] = time.Since(started).Milliseconds()
+	}
+	if audits.Keyboard && cfg.Run.Keyboard {
+		started := time.Now()
+		keyboardFindings, keyboardNotes := audit.Keyboard(page, pageURL, tabbable(visible), cfg.Run.KeyboardMaxTabs)
+		findings = append(findings, keyboardFindings...)
+		notes = append(notes, keyboardNotes...)
+		auditMS["keyboard"] = time.Since(started).Milliseconds()
 		_, _ = page.Evaluate("() => { if (document.activeElement) document.activeElement.blur(); window.scrollTo(0, 0); }")
 	}
 	if len(load.NotReady) > 0 {
@@ -99,7 +121,14 @@ func Capture(
 		f.Evidence = append([]string(nil), load.NotReady...)
 		findings = append(findings, f)
 	}
-	return obs, findings
+	return obs, findings, auditMS, notes
+}
+
+func axeFailureNotes(err error) []string {
+	if err == nil {
+		return nil
+	}
+	return []string{"axe audit failed: " + err.Error()}
 }
 
 // confirmable are the findings a single unlucky load can produce: a handler
@@ -134,18 +163,20 @@ func controlFindings(obs model.Observation, url string, el model.Element) []mode
 // load can produce, probes it once more from a fresh load. A finding that does
 // not reproduce is kept but marked unconfirmed so it cannot fail a gate.
 func Control(
+	ctx context.Context,
 	bctx playwright.BrowserContext,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
 	url string,
 	el model.Element,
+	pre model.ScanResult,
 	popupDir string,
-) (model.Observation, []model.Finding) {
-	obs := probe.ProbeControl(bctx, page, collector, cfg, url, el, popupDir)
+) (model.Observation, []model.Finding, bool) {
+	obs := probe.ProbeControl(ctx, bctx, page, collector, cfg, url, el, pre, popupDir)
 	fs := controlFindings(obs, url, el)
-	if !cfg.Run.Confirm {
-		return obs, fs
+	if !cfg.Run.Confirm || ctx.Err() != nil {
+		return obs, fs, false
 	}
 	suspect := false
 	for _, f := range fs {
@@ -154,9 +185,12 @@ func Control(
 		}
 	}
 	if !suspect {
-		return obs, fs
+		return obs, fs, false
 	}
-	again := controlFindings(probe.ProbeControl(bctx, page, collector, cfg, url, el, popupDir), url, el)
+	if ctx.Err() != nil {
+		return obs, fs, false
+	}
+	again := controlFindings(probe.ProbeControl(ctx, bctx, page, collector, cfg, url, el, pre, popupDir), url, el)
 	second := map[string]bool{}
 	for _, f := range again {
 		second[identity(f)] = true
@@ -182,14 +216,11 @@ func Control(
 			fs = append(fs, f)
 		}
 	}
-	return obs, fs
+	return obs, fs, true
 }
 
 // RevealedOf returns the controls a probe found uncovered by its click.
-func RevealedOf(obs model.Observation) []model.Element {
-	list, _ := obs.Extra["revealed"].([]model.Element)
-	return list
-}
+func RevealedOf(obs model.Observation) []model.Element { return obs.Revealed }
 
 // tabbable are the controls a keyboard user is expected to reach: visible,
 // enabled, not hidden inputs, not inside a frame (Tab order crosses frames
@@ -203,4 +234,30 @@ func tabbable(controls []model.Element) []model.Element {
 		out = append(out, c)
 	}
 	return out
+}
+
+// DeeplinkFinding reports a page whose direct load resolved to a different
+// route template than the one requested.
+func DeeplinkFinding(requested, final, pageURL string) (model.Finding, bool) {
+	if discover.Template(final) == discover.Template(requested) {
+		return model.Finding{}, false
+	}
+	f := model.NewFinding("E_NOT_DEEPLINKABLE", pageURL)
+	f.Detail["requested"] = requested
+	f.Detail["landed"] = final
+	return f, true
+}
+
+// AuthRedirectFinding reports a navigation that landed on a login path when the
+// requested URL was not itself a login page.
+func AuthRedirectFinding(requested, final, pageURL string, status int, patterns []string) (model.Finding, bool) {
+	if !discover.IsLoginURL(final, patterns) || discover.IsLoginURL(requested, patterns) {
+		return model.Finding{}, false
+	}
+	f := model.NewFinding("E_AUTH_REDIRECT", pageURL)
+	f.Detail["redirected_to"] = final
+	if status != 0 {
+		f.Detail["status"] = status
+	}
+	return f, true
 }

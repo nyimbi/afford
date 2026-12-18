@@ -251,7 +251,7 @@ func Apply(in []model.Finding, opt Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	findings := make([]model.Finding, 0, len(in)+2)
+	findings := in[:0]
 	for _, f := range in {
 		if level, ok := cfg.Policy.Severity[f.Code]; ok {
 			if level == "off" {

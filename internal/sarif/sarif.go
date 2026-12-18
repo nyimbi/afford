@@ -4,7 +4,9 @@
 package sarif
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 
 	"github.com/nyimbi/afford/internal/model"
 )
@@ -103,6 +105,28 @@ func message(f model.Finding) string {
 // Render encodes findings as one SARIF run. Every catalogued code appears as a
 // rule so a viewer can describe a code that did not fire this time.
 func Render(findings []model.Finding, version string) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := WriteTo(&buf, findings, version); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// WriteTo streams the SARIF document to w.
+func WriteTo(w io.Writer, findings []model.Finding, version string) error {
+	return WriteStream(w, func(yield func(model.Finding) error) error {
+		for _, f := range findings {
+			if err := yield(f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, version)
+}
+
+// WriteStream writes one SARIF run, pulling findings from an iterator instead
+// of materialising a results slice.
+func WriteStream(w io.Writer, each func(func(model.Finding) error) error, version string) error {
 	specs := model.Specs()
 	rules := make([]rule, 0, len(specs))
 	for _, s := range specs {
@@ -112,41 +136,68 @@ func Render(findings []model.Finding, version string) ([]byte, error) {
 			DefaultConfig: ruleCfg{Level: Level(s.Severity)},
 		})
 	}
-	results := make([]result, 0, len(findings))
-	for _, f := range findings {
-		r := result{
-			RuleID: f.Code, Level: Level(f.Severity), Message: text{message(f)},
-			Locations: []location{{physical{artifact{f.PageURL}}}},
-			Properties: map[string]any{
-				"severity": string(f.Severity), "gates": f.Gates(),
-			},
-		}
-		if f.Fingerprint != "" {
-			r.Fingerprints = map[string]string{"github.com/nyimbi/afford/v1": f.Fingerprint}
-		}
-		switch f.Status {
-		case "new":
-			r.BaselineState = "new"
-		case "known":
-			r.BaselineState = "unchanged"
-		case "suppressed":
-			r.Suppressions = []suppression{{Kind: "external", Justification: f.Suppression}}
-		}
-		if f.Confidence != "" {
-			r.Properties["confidence"] = f.Confidence
-		}
-		if len(f.AlsoOn) > 0 {
-			r.Properties["also_on"] = f.AlsoOn
-		}
-		results = append(results, r)
+	driverBlob, err := json.Marshal(driver{
+		Name: "afford", Version: version,
+		InformationURI: "https://github.com/nyimbi/afford", Rules: rules,
+	})
+	if err != nil {
+		return err
 	}
-	doc := log{
-		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
-		Version: "2.1.0",
-		Runs: []run{{
-			Tool:    tool{driver{Name: "afford", Version: version, InformationURI: "https://github.com/nyimbi/afford", Rules: rules}},
-			Results: results,
-		}},
+	if _, err := io.WriteString(w, `{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":`); err != nil {
+		return err
 	}
-	return json.MarshalIndent(doc, "", "  ")
+	if _, err := w.Write(driverBlob); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, `},"results":[`); err != nil {
+		return err
+	}
+	first := true
+	err = each(func(f model.Finding) error {
+		blob, err := json.Marshal(resultOf(f))
+		if err != nil {
+			return err
+		}
+		if !first {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		first = false
+		_, err = w.Write(blob)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, `]}]}`)
+	return err
+}
+
+func resultOf(f model.Finding) result {
+	r := result{
+		RuleID: f.Code, Level: Level(f.Severity), Message: text{message(f)},
+		Locations: []location{{physical{artifact{f.PageURL}}}},
+		Properties: map[string]any{
+			"severity": string(f.Severity), "gates": f.Gates(),
+		},
+	}
+	if f.Fingerprint != "" {
+		r.Fingerprints = map[string]string{"github.com/nyimbi/afford/v1": f.Fingerprint}
+	}
+	switch f.Status {
+	case "new":
+		r.BaselineState = "new"
+	case "known":
+		r.BaselineState = "unchanged"
+	case "suppressed":
+		r.Suppressions = []suppression{{Kind: "external", Justification: f.Suppression}}
+	}
+	if f.Confidence != "" {
+		r.Properties["confidence"] = f.Confidence
+	}
+	if len(f.AlsoOn) > 0 {
+		r.Properties["also_on"] = f.AlsoOn
+	}
+	return r
 }

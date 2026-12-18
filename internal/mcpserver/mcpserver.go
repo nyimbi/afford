@@ -38,11 +38,14 @@ type Server struct {
 	session auth.Result
 	checker *check.Checker
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	crawlMu sync.Mutex
+	rootCtx context.Context
+	jobs    map[string]*crawlJob
 }
 
 func New(cfg config.Config, version string) *Server {
-	return &Server{cfg: cfg, version: version}
+	return &Server{cfg: cfg, version: version, jobs: map[string]*crawlJob{}}
 }
 
 // ensure starts the browser and establishes the session on first use. Failing
@@ -126,6 +129,99 @@ type crawlIn struct {
 	Submit   bool   `json:"submit,omitempty" jsonschema:"submit forms during the crawl; mutates server state, default false"`
 }
 
+type crawlJob struct {
+	ID       string    `json:"id"`
+	Status   string    `json:"status"`
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished,omitempty"`
+	Result   *crawlOut `json:"result,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	cancel   context.CancelFunc
+}
+
+type startCrawlIn = crawlIn
+
+type jobIn struct {
+	ID string `json:"id" jsonschema:"job id returned by start_crawl"`
+}
+
+type jobOut struct {
+	ID       string    `json:"id"`
+	Status   string    `json:"status"`
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished,omitempty"`
+	Result   *crawlOut `json:"result,omitempty"`
+	Error    string    `json:"error,omitempty"`
+}
+
+func (s *Server) startCrawl(ctx context.Context, _ *mcp.CallToolRequest, in startCrawlIn) (*mcp.CallToolResult, jobOut, error) {
+	if err := s.ensure(); err != nil {
+		return nil, jobOut{}, err
+	}
+	base := s.rootCtx
+	if base == nil {
+		base = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(base)
+	id := time.Now().UTC().Format("20060102T150405.000000000Z")
+	job := &crawlJob{ID: id, Status: "running", Started: time.Now().UTC(), cancel: cancel}
+	s.mu.Lock()
+	s.jobs[id] = job
+	s.mu.Unlock()
+	go func() {
+		_, out, err := s.crawlSite(runCtx, nil, in)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		job.Finished = time.Now().UTC()
+		switch {
+		case err != nil && runCtx.Err() != nil:
+			job.Status = "cancelled"
+			job.Error = err.Error()
+		case err != nil:
+			job.Status = "failed"
+			job.Error = err.Error()
+		default:
+			job.Status = "succeeded"
+			job.Result = &out
+		}
+	}()
+	return textResult("crawl job " + id + " started"), jobOutFrom(job), nil
+}
+
+func (s *Server) getJob(_ context.Context, _ *mcp.CallToolRequest, in jobIn) (*mcp.CallToolResult, jobOut, error) {
+	s.mu.Lock()
+	job := s.jobs[in.ID]
+	if job != nil {
+		out := jobOutFrom(job)
+		s.mu.Unlock()
+		return textResult("job " + out.ID + ": " + out.Status), out, nil
+	}
+	s.mu.Unlock()
+	return nil, jobOut{}, fmt.Errorf("unknown job id %q", in.ID)
+}
+
+func (s *Server) cancelJob(_ context.Context, _ *mcp.CallToolRequest, in jobIn) (*mcp.CallToolResult, jobOut, error) {
+	s.mu.Lock()
+	job := s.jobs[in.ID]
+	if job == nil {
+		s.mu.Unlock()
+		return nil, jobOut{}, fmt.Errorf("unknown job id %q", in.ID)
+	}
+	if job.cancel != nil {
+		job.cancel()
+	}
+	if job.Status == "running" {
+		job.Status = "cancelling"
+	}
+	out := jobOutFrom(job)
+	s.mu.Unlock()
+	return textResult("job " + out.ID + ": " + out.Status), out, nil
+}
+
+func jobOutFrom(job *crawlJob) jobOut {
+	return jobOut{ID: job.ID, Status: job.Status, Started: job.Started, Finished: job.Finished, Result: job.Result, Error: job.Error}
+}
+
 type pageTiming struct {
 	URL       string `json:"url"`
 	LoadMS    int64  `json:"load_ms"`
@@ -193,8 +289,8 @@ func (s *Server) crawlSite(ctx context.Context, _ *mcp.CallToolRequest, in crawl
 	if err := s.ensure(); err != nil {
 		return nil, crawlOut{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.crawlMu.Lock()
+	defer s.crawlMu.Unlock()
 
 	cfg := s.cfg
 	if in.MaxPages > 0 {
@@ -237,6 +333,9 @@ func (s *Server) crawlSite(ctx context.Context, _ *mcp.CallToolRequest, in crawl
 	summary, err := runner.Run(s.host, s.session)
 	if err != nil {
 		return nil, crawlOut{}, err
+	}
+	if callCtx.Err() != nil {
+		return nil, crawlOut{}, callCtx.Err()
 	}
 	reportPath, err := report.Write(st, runID, baseDir, summary, false)
 	if err != nil {
@@ -409,6 +508,7 @@ func digestCrawl(out crawlOut) string {
 // ---- server --------------------------------------------------------------
 
 func (s *Server) Run(ctx context.Context) error {
+	s.rootCtx = ctx
 	defer s.close()
 	server := mcp.NewServer(&mcp.Implementation{Name: "afford", Version: s.version}, nil)
 
@@ -437,6 +537,20 @@ func (s *Server) Run(ctx context.Context) error {
 			"Forms are not submitted unless submit=true; deletion and other irreversible controls remain " +
 			"quarantined unless the server was started with the matching grant.",
 	}, s.crawlSite)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "start_crawl",
+		Description: "Start a bounded whole-site crawl in the background and return a job id. Poll get_job for " +
+			"status and the result; cancel_job stops it. Same safety posture as crawl_site.",
+	}, s.startCrawl)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_job",
+		Description: "Poll a crawl started with start_crawl.",
+	}, s.getJob)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "cancel_job",
+		Description: "Request cancellation of a running crawl job.",
+	}, s.cancelJob)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_runs",

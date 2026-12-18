@@ -95,7 +95,7 @@ func TestDeadLinkOnSoft404(t *testing.T) {
 	obs := model.Observation{
 		URLBefore: "http://x.test/", URLAfter: "http://x.test/orders/9",
 		Navigated: true, Status: 200,
-		Extra: map[string]any{"text_sample": "Page not found. The order does not exist."},
+		TextSample: "Page not found. The order does not exist.",
 	}
 	findings := Evaluate(obs, "http://x.test/", "action", &link)
 	found := false
@@ -114,7 +114,7 @@ func TestSoft404IgnoresSiteChrome(t *testing.T) {
 	obs := model.Observation{
 		URLBefore: "http://x.test/", URLAfter: "http://x.test/dashboard",
 		Navigated: true, Status: 200,
-		Extra: map[string]any{"text_sample": "home dashboard dead crash missing soft 404 dropdown"},
+		TextSample: "home dashboard dead crash missing soft 404 dropdown",
 	}
 	if got := codes(Evaluate(obs, "http://x.test/", "action", &link)); got["E_DEAD_LINK"] {
 		t.Fatalf("nav labels must not make every link a dead link: %v", got)

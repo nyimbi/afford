@@ -68,12 +68,16 @@ func (h *Host) NewContext(statePath string, creds *playwright.HttpCredentials, h
 
 // NewSizedContext is NewContext at an explicit viewport.
 func (h *Host) NewSizedContext(statePath string, creds *playwright.HttpCredentials, headers map[string]string, width, height int) (playwright.BrowserContext, error) {
+	ignoreHTTPS := true
+	if h.cfg.Run.IgnoreHTTPSErrors != nil {
+		ignoreHTTPS = *h.cfg.Run.IgnoreHTTPSErrors
+	}
 	opts := playwright.BrowserNewContextOptions{
 		Viewport: &playwright.Size{
 			Width:  width,
 			Height: height,
 		},
-		IgnoreHttpsErrors: playwright.Bool(true),
+		IgnoreHttpsErrors: playwright.Bool(ignoreHTTPS),
 		UserAgent: playwright.String(
 			"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
 				"(KHTML, like Gecko) Chrome/126.0 Safari/537.36 Afford/0.1"),
@@ -84,10 +88,36 @@ func (h *Host) NewSizedContext(statePath string, creds *playwright.HttpCredentia
 	if creds != nil {
 		opts.HttpCredentials = creds
 	}
-	if len(headers) > 0 {
-		opts.ExtraHttpHeaders = headers
+	if h.cfg.Run.Proxy != "" {
+		opts.Proxy = &playwright.Proxy{Server: h.cfg.Run.Proxy}
 	}
-	return h.Browser.NewContext(opts)
+	merged := map[string]string{}
+	for k, v := range h.cfg.Run.ExtraHeaders {
+		merged[k] = v
+	}
+	for k, v := range headers {
+		merged[k] = v
+	}
+	if len(merged) > 0 {
+		opts.ExtraHttpHeaders = merged
+	}
+	bctx, err := h.Browser.NewContext(opts)
+	if err != nil {
+		return nil, err
+	}
+	if len(h.cfg.Run.BlockHosts) > 0 {
+		_ = bctx.Route("**/*", func(route playwright.Route) {
+			u := route.Request().URL()
+			for _, host := range h.cfg.Run.BlockHosts {
+				if strings.Contains(strings.ToLower(u), strings.ToLower(host)) {
+					_ = route.Abort()
+					return
+				}
+			}
+			_ = route.Continue()
+		})
+	}
+	return bctx, nil
 }
 
 // Snapshot is a lock-free copy of everything one probe heard.
@@ -107,6 +137,17 @@ type Collector struct {
 	Snapshot
 	ignoreConsole  []*regexp.Regexp
 	ignoreRequests []*regexp.Regexp
+	blockHosts     []string
+}
+
+func blockedURL(url string, hosts []string) bool {
+	lower := strings.ToLower(url)
+	for _, host := range hosts {
+		if host != "" && strings.Contains(lower, strings.ToLower(host)) {
+			return true
+		}
+	}
+	return false
 }
 
 func compileAll(patterns []string) []*regexp.Regexp {
@@ -152,6 +193,9 @@ func (c *Collector) Bind(page playwright.Page) {
 		c.PageErrors = append(c.PageErrors, err.Error())
 	})
 	page.On("request", func(req playwright.Request) {
+		if blockedURL(req.URL(), c.blockHosts) {
+			return
+		}
 		if isHTTP(req.URL()) {
 			c.mu.Lock()
 			c.RequestCount++
@@ -160,7 +204,7 @@ func (c *Collector) Bind(page playwright.Page) {
 	})
 	page.On("response", func(resp playwright.Response) {
 		req := resp.Request()
-		if matchesAny(c.ignoreRequests, req.URL()) {
+		if blockedURL(req.URL(), c.blockHosts) || matchesAny(c.ignoreRequests, req.URL()) {
 			return
 		}
 		c.mu.Lock()
@@ -174,7 +218,7 @@ func (c *Collector) Bind(page playwright.Page) {
 		c.mu.Unlock()
 	})
 	page.On("requestfailed", func(req playwright.Request) {
-		if matchesAny(c.ignoreRequests, req.URL()) {
+		if blockedURL(req.URL(), c.blockHosts) || matchesAny(c.ignoreRequests, req.URL()) {
 			return
 		}
 		failure := "failed"
@@ -248,6 +292,7 @@ func NewProbePage(ctx playwright.BrowserContext, cfg config.Config) (playwright.
 	collector := &Collector{
 		ignoreConsole:  compileAll(cfg.Policy.IgnoreConsole),
 		ignoreRequests: compileAll(cfg.Policy.IgnoreRequests),
+		blockHosts:     append([]string(nil), cfg.Run.BlockHosts...),
 	}
 	collector.Bind(page)
 	return page, collector, nil
@@ -323,8 +368,12 @@ func SettleAction(page playwright.Page, collector *Collector, signature func(pla
 		State:   playwright.LoadStateLoad,
 		Timeout: playwright.Float(math.Min(1000, float64(cfg.Limits.NavigationTimeoutMS))),
 	})
+	maxPolls := cfg.Run.ActionSettleMS / 100
+	if maxPolls < 1 {
+		maxPolls = 1
+	}
 	prevSig, prevEvents := "", -1
-	for i := 0; i < 10; i++ {
+	for i := 0; i < maxPolls; i++ {
 		events := 0
 		if collector != nil {
 			events = collector.SnapshotCopy().RequestCount
@@ -347,10 +396,16 @@ func settleHeuristic(page playwright.Page, cfg config.Config) {
 		Timeout: playwright.Float(float64(cfg.Limits.NavigationTimeoutMS)),
 	})
 	_ = errLoad
-	_ = page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{
-		State:   playwright.LoadStateNetworkidle,
-		Timeout: playwright.Float(math.Min(2500, float64(cfg.Limits.SettleMS))),
-	})
+	if cfg.Limits.NetworkIdleMS > 0 {
+		idle := cfg.Limits.NetworkIdleMS
+		if cfg.Limits.SettleMS > 0 && cfg.Limits.SettleMS < idle {
+			idle = cfg.Limits.SettleMS
+		}
+		_ = page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{
+			State:   playwright.LoadStateNetworkidle,
+			Timeout: playwright.Float(float64(idle)),
+		})
+	}
 	previous := -1
 	for i := 0; i < 10; i++ {
 		nodes, err := page.Evaluate("() => document.querySelectorAll('*').length")
@@ -426,11 +481,19 @@ func ScrollToLoad(page playwright.Page, cfg config.Config) (grew int, truncated 
 		if _, err := page.Evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)"); err != nil {
 			return grew, false
 		}
-		page.WaitForTimeout(250)
-		_ = page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{
-			State:   playwright.LoadStateNetworkidle,
-			Timeout: playwright.Float(math.Min(1500, float64(cfg.Limits.SettleMS))),
-		})
+		if cfg.Run.ScrollWaitMS > 0 {
+			page.WaitForTimeout(float64(cfg.Run.ScrollWaitMS))
+		}
+		if cfg.Limits.NetworkIdleMS > 0 {
+			idle := cfg.Limits.NetworkIdleMS
+			if cfg.Limits.SettleMS > 0 && cfg.Limits.SettleMS < idle {
+				idle = cfg.Limits.SettleMS
+			}
+			_ = page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{
+				State:   playwright.LoadStateNetworkidle,
+				Timeout: playwright.Float(float64(idle)),
+			})
+		}
 		h := height()
 		if h <= prev+1 {
 			break

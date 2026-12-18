@@ -113,10 +113,7 @@ var notFound = regexp.MustCompile(
 		`could(n't| not) be found|does(n't| not) exist|no longer (exists|available)|` +
 		`could(n't| not) find|unknown route|nothing here)\b`)
 
-func observationText(obs model.Observation) string {
-	sample, _ := obs.Extra["text_sample"].(string)
-	return sample
-}
+func observationText(obs model.Observation) string { return obs.TextSample }
 
 func softNotFound(obs model.Observation) bool {
 	sample := observationText(obs)
@@ -193,20 +190,20 @@ func Evaluate(obs model.Observation, pageURL, kind string, element *model.Elemen
 			f.Detail["status"] = obs.Status
 			f.Detail["url"] = obs.URLAfter
 			out = append(out, f)
-		case obs.BodyLen < 20 && obs.Extra != nil && toInt(obs.Extra["interactive_count"]) < 3:
+		case obs.BodyLen < 20 && obs.InteractiveCount < 3:
 			f := add("E_BLANK_PAGE")
 			f.Detail["body_len"] = obs.BodyLen
 			out = append(out, f)
 		}
-		if sample, _ := obs.Extra["text_sample"].(string); errorBoundary.MatchString(sample) {
+		if sample := obs.TextSample; errorBoundary.MatchString(sample) {
 			f := add("E_ERROR_BOUNDARY")
 			f.Detail["text"] = truncate(sample, 220)
 			out = append(out, f)
 		}
-		if overflow, _ := obs.Extra["overflow_x"].(bool); overflow {
+		if obs.OverflowX {
 			f := add("E_OVERFLOW_X")
-			f.Detail["scroll_width"] = obs.Extra["scroll_width"]
-			f.Detail["viewport_width"] = obs.Extra["viewport_width"]
+			f.Detail["scroll_width"] = obs.ScrollWidth
+			f.Detail["viewport_width"] = obs.ViewportWidth
 			out = append(out, f)
 		}
 		if strings.TrimSpace(obs.Title) == "" && obs.Status < 400 {
@@ -284,9 +281,9 @@ func Evaluate(obs model.Observation, pageURL, kind string, element *model.Elemen
 
 	if kind == "action" && element != nil {
 		switch {
-		case obs.Extra["upload_error"] != nil:
+		case obs.UploadError != "":
 			f := add("E_UPLOAD_FAILED")
-			f.Detail["error"] = obs.Extra["upload_error"]
+			f.Detail["error"] = obs.UploadError
 			out = append(out, f)
 		case obs.ActionError != "":
 			f := add("E_CONTROL_ERROR")

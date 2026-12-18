@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -95,6 +96,19 @@ func Authenticate(host *browser.Host, cfg config.Config, allowPrompt bool) (Resu
 			return Result{}, fmt.Errorf("storage state file not found: %s", cfg.Auth.StorageState)
 		}
 		return Result{StatePath: cfg.Auth.StorageState, Headers: headers, Note: "reused storage state"}, nil
+	case "script":
+		state, err := runAuthScript(cfg)
+		if err != nil {
+			return Result{}, err
+		}
+		refresh := func() (Result, error) {
+			path, err := runAuthScript(cfg)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{StatePath: path, Headers: headers, Note: "script login refreshed"}, nil
+		}
+		return Result{StatePath: state, Headers: headers, Note: "script login ok", Refresh: refresh}, nil
 	case "bearer":
 		token := os.Getenv(cfg.Auth.PasswordEnv)
 		if token == "" {
@@ -141,6 +155,34 @@ func Authenticate(host *browser.Host, cfg config.Config, allowPrompt bool) (Resu
 		return Result{StatePath: path, Headers: headers, Note: "form login refreshed"}, nil
 	}
 	return Result{StatePath: statePath, Headers: headers, Note: "form login ok", Refresh: refresh}, nil
+}
+
+// runAuthScript delegates a flow afford cannot express (OIDC, MFA, a fixture
+// token) to an operator-supplied command. The command writes Playwright storage
+// state; afford only verifies the file exists.
+func runAuthScript(cfg config.Config) (string, error) {
+	state := cfg.Auth.StorageState
+	if state == "" {
+		state = ".afford/state/session.json"
+	}
+	if err := os.MkdirAll(dirOf(state), 0o700); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("sh", "-c", cfg.Auth.Script)
+	cmd.Env = append(os.Environ(),
+		"AFFORD_BASE_URL="+cfg.Run.BaseURL,
+		"AFFORD_LOGIN_URL="+cfg.Auth.LoginURL,
+		"AFFORD_STORAGE_STATE="+state,
+	)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("auth script: %w", err)
+	}
+	if _, err := os.Stat(state); err != nil {
+		return "", fmt.Errorf("auth script did not write storage state %s: %w", state, err)
+	}
+	return state, nil
 }
 
 func FormLogin(ctx playwright.BrowserContext, cfg config.Config, creds Credentials) (string, error) {

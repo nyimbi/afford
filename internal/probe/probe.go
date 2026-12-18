@@ -3,12 +3,14 @@
 package probe
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mxschmitt/playwright-go"
@@ -21,6 +23,10 @@ import (
 	"github.com/nyimbi/afford/internal/sanitize"
 	"github.com/nyimbi/afford/internal/uploads"
 )
+
+// scanPage is a test seam: the real implementation is discover.Scan, and tests
+// count scans to prove the warm paths do not re-scan.
+var scanPage = discover.Scan
 
 type Load struct {
 	OK        bool
@@ -121,7 +127,7 @@ func reset(page playwright.Page, cfg config.Config, url string, scroll bool) Loa
 	notReady := browser.SettleReady(page, cfg)
 	settled := time.Since(started).Milliseconds()
 	scrolled, truncated := 0, false
-	if scroll {
+	if scroll && cfg.Run.ScrollCapture {
 		scrolled, truncated = browser.ScrollToLoad(page, cfg)
 	}
 	status := 0
@@ -182,27 +188,60 @@ const occludedJS = `
 }
 `
 
-// Locate re-scans after the reload and finds the same element by fingerprint and
-// occurrence. Scanning stamps data-afford-idx, so the locator is exact.
-func Locate(page playwright.Page, el model.Element) (playwright.Locator, model.ScanResult, bool) {
-	fresh, err := discover.Scan(page)
-	if err != nil {
-		return nil, model.ScanResult{}, false
-	}
+// LocatorFor addresses one element from a scan that already stamped its index.
+func LocatorFor(page playwright.Page, fresh model.ScanResult, el model.Element) (playwright.Locator, bool) {
 	for _, candidate := range fresh.Controls {
 		if candidate.Fingerprint == el.Fingerprint && candidate.Nth == el.Nth && candidate.Frame == el.Frame {
 			selector := fmt.Sprintf(`[data-afford-idx="%d"]`, candidate.Idx)
 			if candidate.Frame > 0 {
 				frames := page.Frames()
 				if candidate.Frame >= len(frames) {
-					return nil, fresh, false
+					return nil, false
 				}
-				return frames[candidate.Frame].Locator(selector), fresh, true
+				return frames[candidate.Frame].Locator(selector), true
 			}
-			return page.Locator(selector), fresh, true
+			return page.Locator(selector), true
 		}
 	}
-	return nil, fresh, false
+	return nil, false
+}
+
+// Locate re-scans after the reload and finds the same element by fingerprint and
+// occurrence. Scanning stamps data-afford-idx, so the locator is exact.
+func Locate(page playwright.Page, el model.Element) (playwright.Locator, model.ScanResult, bool) {
+	fresh, err := scanPage(page)
+	if err != nil {
+		return nil, model.ScanResult{}, false
+	}
+	loc, ok := LocatorFor(page, fresh, el)
+	return loc, fresh, ok
+}
+
+func cssString(v string) string {
+	v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", " ").Replace(v)
+	return `"` + v + `"`
+}
+
+// locateFast tries a stable attribute selector before paying for a full scan.
+// It is only used when the reveal pass is off: that pass needs a before-scan.
+func locateFast(page playwright.Page, el model.Element) (playwright.Locator, bool) {
+	var sel string
+	switch {
+	case el.ID != "":
+		sel = fmt.Sprintf("%s[id=%s]", el.Tag, cssString(el.ID))
+	case el.Tag == "a" && el.Href != "":
+		sel = fmt.Sprintf("a[href=%s]", cssString(el.Href))
+	case el.NameAttr != "":
+		sel = fmt.Sprintf("%s[name=%s]", el.Tag, cssString(el.NameAttr))
+	default:
+		return nil, false
+	}
+	loc := page.Locator(sel)
+	n, err := loc.Count()
+	if err != nil || n != 1 {
+		return nil, false
+	}
+	return loc.First(), true
 }
 
 func IsOccluded(locator playwright.Locator) bool {
@@ -245,15 +284,23 @@ func documentStatus(collector browser.Snapshot) int {
 }
 
 func ProbeControl(
+	ctx context.Context,
 	bctx playwright.BrowserContext,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
 	url string,
 	el model.Element,
+	pre model.ScanResult,
 	popupShotDir string,
 ) model.Observation {
 	collector.Reset()
+	if ctx.Err() != nil {
+		obs := model.Observation{URLBefore: url, URLAfter: page.URL()}
+		obs.ActionError = ctx.Err().Error()
+		obs.Extra = map[string]any{"deadline": true}
+		return obs
+	}
 	load := ResetForProbe(page, cfg, url)
 	if !load.OK {
 		obs := model.Observation{URLBefore: url, URLAfter: page.URL()}
@@ -270,7 +317,22 @@ func ProbeControl(
 			browser.SettleAction(page, collector, Signature, cfg)
 		}
 	}
-	locator, pre, ok := Locate(page, el)
+	if ctx.Err() != nil {
+		obs := model.Observation{URLBefore: url, URLAfter: page.URL()}
+		obs.ActionError = ctx.Err().Error()
+		obs.Extra = map[string]any{"deadline": true}
+		return obs
+	}
+	var locator playwright.Locator
+	var fallbackPre model.ScanResult
+	var ok bool
+	locator, ok = locateFast(page, el)
+	if !ok {
+		locator, fallbackPre, ok = Locate(page, el)
+	}
+	if len(pre.Controls) == 0 {
+		pre = fallbackPre
+	}
 	if !ok {
 		// Not present without scrolling: lazy content. Pay for the scroll, replay
 		// the trigger if the control is revealed, and try once more.
@@ -282,7 +344,26 @@ func ProbeControl(
 				browser.SettleAction(page, collector, Signature, cfg)
 			}
 		}
-		locator, pre, ok = Locate(page, el)
+		locator, fallbackPre, ok = Locate(page, el)
+		if len(pre.Controls) == 0 {
+			pre = fallbackPre
+		}
+	}
+	var earlyMu sync.Mutex
+	var earlyPages []playwright.Page
+	earlyCollectors := map[playwright.Page]*browser.Collector{}
+	earlyClosed := false
+	if cfg.Popups.CaptureEarly && cfg.Popups.Mode == "capture" {
+		bctx.On("page", func(p playwright.Page) {
+			earlyMu.Lock()
+			defer earlyMu.Unlock()
+			if earlyClosed {
+				return
+			}
+			earlyPages = append(earlyPages, p)
+			earlyCollectors[p] = &browser.Collector{}
+			earlyCollectors[p].Bind(p)
+		})
 	}
 	baseline := collector.SnapshotCopy()
 	beforeURL := page.URL()
@@ -303,14 +384,34 @@ func ProbeControl(
 	afterSig := Signature(page)
 	full := collector.SnapshotCopy()
 	snapshot := since(baseline, full)
+	earlyMu.Lock()
+	earlyClosed = true
+	events := append([]playwright.Page(nil), earlyPages...)
+	earlyMu.Unlock()
+	seenPages := map[playwright.Page]bool{page: true}
+	seenURLs := map[string]bool{}
 	extras := make([]playwright.Page, 0, 2)
 	popupURLs := make([]string, 0, 2)
-	for _, other := range bctx.Pages() {
-		if other == page {
-			continue
+	addPage := func(other playwright.Page) {
+		if other == nil || seenPages[other] {
+			return
+		}
+		u := other.URL()
+		if u != "" && seenURLs[u] {
+			return
+		}
+		seenPages[other] = true
+		if u != "" {
+			seenURLs[u] = true
 		}
 		extras = append(extras, other)
-		popupURLs = append(popupURLs, other.URL())
+		popupURLs = append(popupURLs, u)
+	}
+	for _, other := range events {
+		addPage(other)
+	}
+	for _, other := range bctx.Pages() {
+		addPage(other)
 	}
 	popups := len(extras)
 	obs := model.Observation{
@@ -328,18 +429,16 @@ func ProbeControl(
 		Occluded:        occluded,
 		Popups:          popups,
 		DurationMS:      int(time.Since(started).Milliseconds()),
-		Extra:           map[string]any{"popups": popupURLs},
-	}
-	if obsUploadError != "" {
-		obs.Extra["upload_error"] = obsUploadError
+		PopupURLs:       popupURLs,
+		UploadError:     obsUploadError,
 	}
 	if el.Via == nil && ok && cfg.Run.Reveal > 0 && !obs.Navigated && popups == 0 {
 		if revealed := Revealed(page, pre, el, cfg.Run.Reveal); len(revealed) > 0 {
-			obs.Extra["revealed"] = revealed
+			obs.Revealed = revealed
 		}
 	}
 	if cfg.Popups.Mode == "capture" && len(extras) > 0 {
-		obs.PopupResults = capturePopups(extras, cfg, popupShotDir)
+		obs.PopupResults, obs.PopupCaptureMissed = capturePopups(extras, earlyCollectors, cfg, popupShotDir)
 	}
 	for _, extra := range extras {
 		_ = extra.Close()
@@ -355,7 +454,7 @@ func ProbeControl(
 		}`
 		if raw, err := page.Evaluate(mainText); err == nil {
 			if sample, ok := raw.(string); ok {
-				obs.Extra["text_sample"] = sample
+				obs.TextSample = sample
 			}
 		}
 	}
@@ -363,6 +462,23 @@ func ProbeControl(
 }
 
 // asInt64 accepts the numeric shapes the Playwright decoder can hand back.
+func configuredValue(el model.Element, cfg config.Config) string {
+	for _, name := range []string{el.NameAttr, el.ID, el.Name} {
+		if name == "" {
+			continue
+		}
+		if v, ok := cfg.Fields.ByName[name]; ok && v != "" {
+			return v
+		}
+	}
+	for selector, v := range cfg.Fields.BySelector {
+		if v != "" && payloads.MatchesSelector(el, selector) {
+			return v
+		}
+	}
+	return payloads.ValidValue(el)
+}
+
 // perform applies the action a control's kind calls for: attach a file, choose
 // an option, tick a box, or click. It returns the action error and the upload
 // error separately because they mean different things to the oracles.
@@ -381,7 +497,7 @@ func perform(locator playwright.Locator, el model.Element, cfg config.Config) (a
 			obsUploadError = err.Error()
 		}
 	case el.Tag == "select":
-		if value := payloads.ValidValue(el); value != "" {
+		if value := configuredValue(el, cfg); value != "" {
 			_, err := locator.SelectOption(playwright.SelectOptionValues{Values: &[]string{value}},
 				playwright.LocatorSelectOptionOptions{Timeout: playwright.Float(float64(cfg.Limits.ProbeTimeoutMS))})
 			if err != nil {
@@ -395,7 +511,7 @@ func perform(locator playwright.Locator, el model.Element, cfg config.Config) (a
 			actionError = err.Error()
 		}
 	case kind == "range":
-		value := payloads.ValidValue(el)
+		value := configuredValue(el, cfg)
 		if value == "" {
 			value = "1"
 		}
@@ -437,27 +553,38 @@ const popupStatusJS = `() => {
 // capturePopups settles and captures each popup before closing it. The event
 // collector is attached after the page exists, so very early console output is
 // missed; everything after load is attributed to the opener's finding.
-func capturePopups(pages []playwright.Page, cfg config.Config, shotDir string) []model.PopupResult {
+func capturePopups(pages []playwright.Page, early map[playwright.Page]*browser.Collector, cfg config.Config, shotDir string) ([]model.PopupResult, []string) {
 	limit := cfg.Popups.Max
 	if limit <= 0 {
 		limit = 5
 	}
 	out := make([]model.PopupResult, 0, len(pages))
+	var missed []string
 	for i, popup := range pages {
 		if i >= limit {
 			break
 		}
 		rawURL := popup.URL()
+		if strings.TrimSpace(rawURL) == "" || rawURL == "about:blank" {
+			missed = append(missed, "popup closed before it could be captured")
+			continue
+		}
 		result := model.PopupResult{URL: sanitize.URL(rawURL)}
 		if !discover.InScope(rawURL, cfg) {
 			out = append(out, result)
 			continue
 		}
-		collector := &browser.Collector{}
-		collector.Bind(popup)
+		collector := early[popup]
+		if collector == nil {
+			collector = &browser.Collector{}
+			collector.Bind(popup)
+		}
 		browser.Settle(popup, cfg)
 		result.URL = sanitize.URL(rawURL)
-		scanResult, err := discover.Scan(popup)
+		scanResult, err := scanPage(popup)
+		if err != nil {
+			missed = append(missed, result.URL+": "+err.Error())
+		}
 		if err == nil {
 			result.Title = scanResult.Title
 			if raw, evalErr := popup.Evaluate(popupStatusJS); evalErr == nil {
@@ -471,23 +598,20 @@ func capturePopups(pages []playwright.Page, cfg config.Config, shotDir string) [
 				}
 			}
 			result.Observation = model.Observation{
-				URLBefore:       result.URL,
-				URLAfter:        popup.URL(),
-				Title:           scanResult.Title,
-				Status:          result.Status,
-				BodyLen:         scanResult.BodyLen,
-				Requests:        snapshot.Requests,
-				ConsoleErrors:   snapshot.ConsoleErrors,
-				ConsoleWarnings: snapshot.ConsoleWarnings,
-				PageErrors:      snapshot.PageErrors,
-				Dialogs:         snapshot.Dialogs,
-				Extra: map[string]any{
-					"overflow_x":        scanResult.OverflowX,
-					"scroll_width":      scanResult.ScrollWidth,
-					"viewport_width":    scanResult.ViewportWidth,
-					"interactive_count": visible,
-					"text_sample":       "",
-				},
+				URLBefore:        result.URL,
+				URLAfter:         popup.URL(),
+				Title:            scanResult.Title,
+				Status:           result.Status,
+				BodyLen:          scanResult.BodyLen,
+				Requests:         snapshot.Requests,
+				ConsoleErrors:    snapshot.ConsoleErrors,
+				ConsoleWarnings:  snapshot.ConsoleWarnings,
+				PageErrors:       snapshot.PageErrors,
+				Dialogs:          snapshot.Dialogs,
+				OverflowX:        scanResult.OverflowX,
+				ScrollWidth:      scanResult.ScrollWidth,
+				ViewportWidth:    scanResult.ViewportWidth,
+				InteractiveCount: visible,
 			}
 			if shotDir != "" {
 				name := fmt.Sprintf("popup-%s.png", shortHash(result.URL))
@@ -498,7 +622,7 @@ func capturePopups(pages []playwright.Page, cfg config.Config, shotDir string) [
 		}
 		out = append(out, result)
 	}
-	return out
+	return out, missed
 }
 
 func shortHash(value string) string {
@@ -528,6 +652,7 @@ func since(baseline, after browser.Snapshot) browser.Snapshot {
 }
 
 func SweepInputs(
+	ctx context.Context,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
@@ -536,10 +661,20 @@ func SweepInputs(
 ) SweepResult {
 	var result SweepResult
 	collector.Reset()
+	if ctx.Err() != nil {
+		return result
+	}
 	if load := Reset(page, cfg, url); !load.OK {
 		return result
 	}
+	fresh, scanErr := scanPage(page)
+	if scanErr != nil {
+		return result
+	}
 	for _, el := range controls {
+		if ctx.Err() != nil {
+			break
+		}
 		if !el.Visible || el.Disabled || el.ReadOnly || !el.IsTextInput() {
 			continue
 		}
@@ -548,13 +683,16 @@ func SweepInputs(
 		default:
 			continue
 		}
-		locator, _, ok := Locate(page, el)
+		locator, ok := LocatorFor(page, fresh, el)
 		if !ok {
 			continue
 		}
 		result.Inputs++
 		original, _ := locator.InputValue()
 		for _, p := range payloads.Sweep(el, cfg.Run.Depth) {
+			if ctx.Err() != nil {
+				break
+			}
 			before := collector.SnapshotCopy()
 			overflowBefore := overflow(page)
 			if err := locator.Fill(p.Value, playwright.LocatorFillOptions{
@@ -599,12 +737,9 @@ func SweepInputs(
 					Requests:      newRequests,
 					Dialogs:       newDialogs,
 					Effect:        "none",
-					Extra: map[string]any{
-						"payload_label": p.Label,
-						"payload":       p.Value,
-						"element":       el.Name,
-						"overflow_x":    overflowNow,
-					},
+					PayloadLabel:  p.Label,
+					PayloadValue:  p.Value,
+					OverflowX:     overflowNow,
 				},
 			})
 			_ = locator.Fill(original, playwright.LocatorFillOptions{
@@ -668,6 +803,7 @@ func FormFindings(obs model.Observation, meta FormMeta, url string) []model.Find
 }
 
 func ProbeForm(
+	ctx context.Context,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
@@ -678,11 +814,17 @@ func ProbeForm(
 ) (model.Observation, FormMeta) {
 	meta := FormMeta{Mode: mode, Action: form.Action, Method: form.Method}
 	collector.Reset()
+	if ctx.Err() != nil {
+		obs := model.Observation{URLBefore: url}
+		obs.ActionError = ctx.Err().Error()
+		return obs, meta
+	}
 	if load := Reset(page, cfg, url); !load.OK {
 		obs := model.Observation{URLBefore: url}
 		obs.ActionError = load.Err.Error()
 		return obs, meta
 	}
+	fresh, scanErr := scanPage(page)
 	baseline := collector.SnapshotCopy()
 	beforeURL := page.URL()
 	beforeSig := Signature(page)
@@ -690,6 +832,9 @@ func ProbeForm(
 	actionError := ""
 
 	for _, idx := range form.ControlIdx {
+		if ctx.Err() != nil {
+			break
+		}
 		el, ok := controls[idx]
 		if !ok || !el.Visible || el.Disabled {
 			continue
@@ -697,8 +842,8 @@ func ProbeForm(
 		if el.Required && el.IsTextInput() {
 			meta.RequiredPresent = true
 		}
-		locator, _, found := Locate(page, el)
-		if !found {
+		locator, found := LocatorFor(page, fresh, el)
+		if !found || scanErr != nil {
 			continue
 		}
 		if mode == "invalid" {
@@ -722,7 +867,7 @@ func ProbeForm(
 			continue
 		}
 		kind := payloads.InferKind(el)
-		value := payloads.ValidValue(el)
+		value := configuredValue(el, cfg)
 		switch {
 		case kind == "checkbox" || kind == "radio":
 			_ = locator.Check(playwright.LocatorCheckOptions{
@@ -746,7 +891,7 @@ func ProbeForm(
 		submitEl, ok := controls[form.SubmitIdx[0]]
 		if !ok {
 			actionError = "submit control missing from inventory"
-		} else if locator, _, found := Locate(page, submitEl); !found {
+		} else if locator, found := LocatorFor(page, fresh, submitEl); scanErr != nil || !found {
 			actionError = "submit control vanished after reload"
 		} else if err := locator.Click(playwright.LocatorClickOptions{
 			Timeout: playwright.Float(float64(cfg.Limits.ProbeTimeoutMS)),
@@ -791,7 +936,7 @@ func ProbeForm(
 // that were not there before: the items of a menu, the buttons of a dialog.
 // Each is stamped with its trigger so a later probe can replay the reveal.
 func Revealed(page playwright.Page, before model.ScanResult, trigger model.Element, limit int) []model.Element {
-	after, err := discover.Scan(page)
+	after, err := scanPage(page)
 	if err != nil {
 		return nil
 	}

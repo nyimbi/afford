@@ -92,30 +92,9 @@ func New(cfg config.Config, host *browser.Host, session auth.Result) *Checker {
 	return &Checker{cfg: cfg, host: host, session: session}
 }
 
-// allowed is the SSRF gate. An agent can name any URL; the server will only
-// open the configured origin or an explicitly allowed host.
-func (c *Checker) allowed(raw string) bool {
-	if c.cfg.MCP.AllowAnyHost {
-		return true
-	}
-	target, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	base, err := url.Parse(c.cfg.Run.BaseURL)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(target.Host, base.Host) && target.Scheme == base.Scheme {
-		return true
-	}
-	for _, host := range c.cfg.Scope.AllowHosts {
-		if strings.EqualFold(host, target.Host) {
-			return true
-		}
-	}
-	return false
-}
+// allowed is the SSRF gate. An agent can name any URL; the shared policy only
+// opens the configured origin or an explicitly allowed host.
+func (c *Checker) allowed(raw string) bool { return c.cfg.AllowsHost(raw) }
 
 // Check probes one page and applies the same policy, suppression and baseline
 // the crawler does, so an agent and CI see one verdict.
@@ -179,6 +158,8 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 	if !load.OK {
 		return Result{}, fmt.Errorf("could not open %s: %w", rawURL, load.Err)
 	}
+	var actionNotes []string
+	pass.RunBeforeActions(page, cfg, rawURL, func(note string) { actionNotes = append(actionNotes, note) })
 	scanResult, err := discover.Scan(page)
 	if err != nil {
 		return Result{}, fmt.Errorf("scan %s: %w", rawURL, err)
@@ -187,6 +168,7 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 	result := Result{
 		URL: rawURL, FinalURL: page.URL(), Title: scanResult.Title,
 		Status: load.Status, LoadMS: load.LoadMS, SettledMS: load.SettledMS,
+		Notes: actionNotes,
 	}
 	result.AuthRedirect = discover.IsLoginURL(result.FinalURL, cfg.Auth.LoginPathPatterns) &&
 		!discover.IsLoginURL(rawURL, cfg.Auth.LoginPathPatterns)
@@ -203,16 +185,13 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 	}
 
 	visible := pass.Visible(scanResult.Controls)
-	_, captured := pass.Capture(page, collector, cfg, result.FinalURL, result.FinalURL, result.AuthRedirect, load, scanResult)
+	_, captured, _, captureNotes := pass.Capture(page, collector, cfg, result.FinalURL, result.FinalURL, result.AuthRedirect, load, scanResult,
+		pass.AuditOptions{A11y: cfg.Run.A11y, Keyboard: cfg.Run.Keyboard})
 	add(captured...)
-	if result.AuthRedirect {
-		f := model.NewFinding("E_AUTH_REDIRECT", rawURL)
-		f.Detail["redirected_to"] = result.FinalURL
+	result.Notes = append(result.Notes, captureNotes...)
+	if f, ok := pass.AuthRedirectFinding(rawURL, result.FinalURL, rawURL, result.Status, cfg.Auth.LoginPathPatterns); ok {
 		add(f)
-	} else if discover.Template(result.FinalURL) != discover.Template(rawURL) {
-		f := model.NewFinding("E_NOT_DEEPLINKABLE", rawURL)
-		f.Detail["requested"] = rawURL
-		f.Detail["landed"] = result.FinalURL
+	} else if f, ok := pass.DeeplinkFinding(rawURL, result.FinalURL, rawURL); ok {
 		add(f)
 	}
 
@@ -229,26 +208,10 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 			if current, readErr := os.ReadFile(shot); readErr == nil {
 				outcome := visual.Consider(
 					visual.Store{Dir: c.cfg.Visual.Dir},
-					c.cfg.Visual, visual.Key(discover.Template(rawURL), c.cfg.Run.Viewport),
+					c.cfg.Visual, visual.KeyFor(discover.Template(rawURL), c.cfg.Run.Viewport, c.cfg.Run.Browser),
 					current, filepath.Join(c.cfg.Run.Out, "mcp", "visual"),
 				)
-				switch outcome.Action {
-				case "seeded", "updated":
-					f := model.NewFinding("E_VISUAL_BASELINE_WRITTEN", rawURL)
-					f.Detail["action"] = outcome.Action
-					f.Detail["key"] = outcome.Key
-					f.Detail["baseline"] = outcome.Baseline
-					add(f)
-				case "diff":
-					f := model.NewFinding("E_VISUAL_DIFF", rawURL)
-					f.Detail["key"] = outcome.Key
-					f.Detail["pct"] = outcome.Pct
-					f.Detail["changed_pixels"] = outcome.Changed
-					f.Detail["total_pixels"] = outcome.Total
-					f.Detail["size_changed"] = outcome.SizeChanged
-					f.Detail["baseline"] = outcome.Baseline
-					f.Detail["current"] = outcome.Current
-					f.Detail["diff"] = outcome.Diff
+				if f, ok := visual.Finding(outcome, rawURL, c.cfg.Run.Viewport); ok {
 					add(f)
 				}
 			}
@@ -261,9 +224,9 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 		return result, nil
 	}
 
-	c.probeControls(bctx, page, collector, cfg, rawURL, scanResult, opts, &result, add)
-	c.sweep(page, collector, cfg, rawURL, scanResult, &result, add)
-	c.probeForms(page, collector, cfg, rawURL, scanResult, opts, &result, add)
+	c.probeControls(ctx, bctx, page, collector, cfg, rawURL, scanResult, opts, &result, add)
+	c.sweep(ctx, page, collector, cfg, rawURL, scanResult, &result, add)
+	c.probeForms(ctx, page, collector, cfg, rawURL, scanResult, opts, &result, add)
 
 	model.SortFindings(result.Findings)
 	result.DurationMS = time.Since(started).Milliseconds()
@@ -299,6 +262,7 @@ func (c *Checker) shoot(page playwright.Page, rawURL string) (string, error) {
 }
 
 func (c *Checker) probeControls(
+	ctx context.Context,
 	bctx playwright.BrowserContext,
 	page playwright.Page,
 	collector *browser.Collector,
@@ -313,6 +277,9 @@ func (c *Checker) probeControls(
 	destructive := map[string]int{}
 	queue := append([]model.Element(nil), scanResult.Controls...)
 	for i := 0; i < len(queue); i++ {
+		if ctx.Err() != nil {
+			break
+		}
 		el := queue[i]
 		if probed >= opts.MaxControls {
 			result.Notes = append(result.Notes, fmt.Sprintf("control budget reached at %d", probed))
@@ -339,13 +306,16 @@ func (c *Checker) probeControls(
 			continue
 		}
 		probed++
-		obs, controlFindings := pass.Control(bctx, page, collector, cfg, rawURL, el,
+		obs, controlFindings, _ := pass.Control(ctx, bctx, page, collector, cfg, rawURL, el, scanResult,
 			filepath.Join(cfg.Run.Out, "mcp", "popups"))
 		add(controlFindings...)
+		for _, missed := range obs.PopupCaptureMissed {
+			result.Notes = append(result.Notes, "popup_capture_missed: "+missed)
+		}
 		if obs.Popups > 0 {
 			f := model.NewFinding("E_NEW_TAB", rawURL)
 			f.Element = fmt.Sprintf("%s “%s”", el.Tag, el.Name)
-			f.Detail["popups"] = obs.Extra["popups"]
+			f.Detail["popups"] = obs.PopupURLs
 			add(f)
 		}
 		add(c.popupFindings(rawURL, obs)...)
@@ -412,6 +382,7 @@ func (c *Checker) popupFindings(opener string, obs model.Observation) []model.Fi
 }
 
 func (c *Checker) sweep(
+	ctx context.Context,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
@@ -420,12 +391,12 @@ func (c *Checker) sweep(
 	result *Result,
 	add func(...model.Finding),
 ) {
-	swept := probe.SweepInputs(page, collector, cfg, rawURL, scanResult.Controls)
+	swept := probe.SweepInputs(ctx, page, collector, cfg, rawURL, scanResult.Controls)
 	result.InputsSwept = swept.Inputs
 	result.PayloadsSent = swept.Payloads
 	for _, anomaly := range swept.Anomalies {
 		el := anomaly.Element
-		value, _ := anomaly.Obs.Extra["payload"].(string)
+		value := anomaly.Obs.PayloadValue
 		findings := oracles.Evaluate(anomaly.Obs, rawURL, "validate", &el)
 		for i := range findings {
 			findings[i].Payload = fmt.Sprintf("%s=%q", anomaly.Label, value)
@@ -438,6 +409,7 @@ func (c *Checker) sweep(
 }
 
 func (c *Checker) probeForms(
+	ctx context.Context,
 	page playwright.Page,
 	collector *browser.Collector,
 	cfg config.Config,
@@ -489,7 +461,7 @@ func (c *Checker) probeForms(
 		}
 		result.FormsProbed++
 		for _, mode := range modes {
-			obs, meta := probe.ProbeForm(page, collector, cfg, rawURL, form, controls, mode)
+			obs, meta := probe.ProbeForm(ctx, page, collector, cfg, rawURL, form, controls, mode)
 			formFindings := oracles.Evaluate(obs, rawURL, "form", nil)
 			formFindings = append(formFindings, probe.FormFindings(obs, meta, rawURL)...)
 			for i := range formFindings {

@@ -121,7 +121,8 @@ try:
 
     listed = recv(send("tools/list", {}))
     names = {t["name"] for t in listed["result"]["tools"]}
-    missing_tools = {"check_page", "inspect_page", "crawl_site", "list_runs", "get_run", "get_screenshot"} - names
+    missing_tools = {"check_page", "inspect_page", "crawl_site", "start_crawl", "get_job",
+                     "cancel_job", "list_runs", "get_run", "get_screenshot"} - names
     if missing_tools:
         raise SystemExit(f"mcp smoke: missing tools {sorted(missing_tools)}")
 
@@ -171,8 +172,31 @@ try:
     if not call("get_screenshot", {"path": "/etc/hosts"}).get("isError"):
         raise SystemExit("mcp smoke: get_screenshot served a file outside the output directory")
 
+    job = call("start_crawl", {"max_pages": 50, "max_depth": 3, "depth": "smoke"}, timeout=30)
+    if job.get("isError"):
+        raise SystemExit(f"mcp smoke: start_crawl failed: {job}")
+    started = job["structuredContent"]
+    job_id = started["id"]
+    if started["status"] not in ("running", "succeeded"):
+        raise SystemExit(f"mcp smoke: start_crawl returned unexpected status: {started}")
+    polled = call("get_job", {"id": job_id}, timeout=30)
+    if polled.get("isError") or polled["structuredContent"]["id"] != job_id:
+        raise SystemExit(f"mcp smoke: get_job did not return the job: {polled}")
+    cancelled = call("cancel_job", {"id": job_id}, timeout=30)
+    if cancelled.get("isError"):
+        raise SystemExit(f"mcp smoke: cancel_job failed: {cancelled}")
+    status = cancelled["structuredContent"]["status"]
+    if status not in ("cancelling", "cancelled", "succeeded"):
+        raise SystemExit(f"mcp smoke: cancel_job returned unexpected status: {status}")
+    deadline = time.time() + 30
+    while status in ("running", "cancelling") and time.time() < deadline:
+        time.sleep(0.2)
+        status = call("get_job", {"id": job_id}, timeout=30)["structuredContent"]["status"]
+    if status not in ("cancelled", "succeeded"):
+        raise SystemExit(f"mcp smoke: crawl job did not settle: {status}")
+
     print(f"mcp smoke ok: tools={sorted(names)} screenshot={os.path.basename(shot)} "
-          f"crawl_pages={len(cr['pages'])}")
+          f"crawl_pages={len(cr['pages'])} job={status}")
 finally:
     proc.terminate()
     try:

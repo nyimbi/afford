@@ -157,6 +157,74 @@ func (s *Store) AddLink(link model.LinkRecord) {
 	s.write(event{Kind: "link", Link: &link})
 }
 
+// EachPage streams the current pages without making a copy.
+func (s *Store) EachPage(fn func(model.Page) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, page := range s.Pages {
+		if err := fn(page); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EachFinding streams the current findings without making a copy.
+func (s *Store) EachFinding(fn func(model.Finding) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.Findings {
+		if err := fn(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FindingAt returns one finding by index. It is used by report writers that
+// group findings without copying the whole slice.
+func (s *Store) FindingAt(i int) (model.Finding, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.Findings) {
+		return model.Finding{}, false
+	}
+	return s.Findings[i], true
+}
+
+// EachLink streams the current link records without making a copy.
+func (s *Store) EachLink(fn func(model.LinkRecord) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, link := range s.Links {
+		if err := fn(link); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// View returns the live slices without copying. Callers use it only after all
+// workers have stopped (report/gate phase) and must sort or mutate them with the
+// knowledge that they are the store's own backing arrays.
+func (s *Store) View() ([]model.Page, []model.Finding, []model.LinkRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Pages, s.Findings, s.Links
+}
+
+// SetFindingsInPlace adopts findings as the store's gated view. It is used by
+// the gate phase so a completed run does not keep two full finding slices.
+func (s *Store) SetFindingsInPlace(findings []model.Finding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Findings = findings
+	s.index = map[string]int{}
+	for i, f := range s.Findings {
+		s.index[f.Key()] = i
+	}
+}
+
 func (s *Store) LinkRecords() []model.LinkRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -55,7 +55,7 @@ name = "mcp-smoke"
 run = "make mcp-smoke"
 tier = "default"
 timeout = 900
-proves = "the binary answers JSON-RPC for all six tools, refuses an off-origin URL and refuses a screenshot path outside the output directory"
+proves = "the binary answers JSON-RPC for the core tools, refuses an off-origin URL and refuses a screenshot path outside the output directory"
 touches = ["cmd/**", "internal/mcpserver/**", "internal/check/**", "internal/run/**", "scripts/mcp_smoke.sh", "fixtures/**"]
 exits = [0, 1]
 falsify = { file = "internal/mcpserver/mcpserver.go", find = "Name: \"inspect_page\"", replace = "Name: \"inspect_page_renamed\"" }
@@ -70,9 +70,19 @@ falsify = { file = "internal/mcpserver/mcpserver.go", find = "Name: \"inspect_pa
 # the declared timeout is reported UNPROVEN by --falsify, which is what happened
 # at 1800. Run it with --only canary.
 [[gates]]
+name = "canary-smoke"
+run = "make canary-smoke"
+tier = "default"
+timeout = 600
+proves = "the smoke profile finds the core planted defects and writes report.json, summary.json, junit.xml, results.sarif and latest.json"
+touches = ["cmd/**", "internal/**", "scripts/canary_smoke.sh", "fixtures/**", "sources/**"]
+exits = [0, 1]
+falsify = { file = "scripts/canary_smoke.sh", find = "\"E_DEAD_CONTROL\", \"E_EMPTY_HREF\"", replace = "\"E_DEAD_CONTROL_MISSING\", \"E_EMPTY_HREF\"" }
+
+[[gates]]
 name = "canary"
 run = "make canary"
-tier = "default"
+tier = "e2e"
 timeout = 5400
 proves = "every planted defect is found, the controls stay clean, and the gate layers (baseline, suppression, permission grants, production guard, 429 retry) behave"
 touches = ["cmd/**", "internal/**", "scripts/canary.sh", "fixtures/**", "sources/**"]

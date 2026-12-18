@@ -12,7 +12,10 @@ page, JSON, JUnit, SARIF, and an exit code CI can gate on.
 go install github.com/nyimbi/afford/cmd/afford@latest
 afford install                              # once: fetch the Playwright browsers
 afford init --base-url http://localhost:3000
+afford validate --config afford.toml        # config, profile, URL, mutation guard
+afford doctor --config afford.toml          # browser, app and output checks
 afford run --config afford.toml
+afford run --profile ci-smoke --config afford.toml   # fast PR gate
 ```
 
 Prebuilt binaries for Linux (x86-64, arm64), macOS (Intel, Apple silicon) and
@@ -86,6 +89,7 @@ Under `.afford/runs/<run-id>/`:
 
 - `report.html`: findings, evidence, and a screenshot of every page
 - `report.json`: the same data for machines
+- `summary.json`: the machine-readable summary, plus `<out>/latest.json`
 - `summary.md`: a short Markdown digest
 - `junit.xml`: for CI test reporters
 - `results.sarif`: SARIF 2.1.0 for code scanning uploads
@@ -217,10 +221,10 @@ The [user guide](docs/user-guide.md) documents every key.
 afford mcp --config afford.toml      # stdio; no browser starts until the first call
 ```
 
-Six tools: `inspect_page` (capture only, never interacts), `check_page` (click,
+Nine tools: `inspect_page` (capture only, never interacts), `check_page` (click,
 fill, optionally submit), `crawl_site` (bounded whole-site sweep that writes a
-report), `list_runs`, `get_run`, and `get_screenshot` (serves PNGs only from the
-output directory). Results carry structured findings, probe counts and the path to
+report), `start_crawl`/`get_job`/`cancel_job` (background sweeps), `list_runs`,
+`get_run`, and `get_screenshot` (serves PNGs only from the output directory). Results carry structured findings, probe counts and the path to
 a screenshot.
 
 The safety posture belongs to the server, not the caller: deletion needs
@@ -235,8 +239,9 @@ environment rather than tool arguments. Wiring, arguments and the agent flow are
 ```sh
 afford install
 AFFORD_USERNAME=… AFFORD_PASSWORD=… \
-  afford run --config afford.toml --no-prompt \
-    --out artifacts/afford --fail-on critical --timeout 900
+  afford run --config afford.toml --profile ci-smoke --no-prompt \
+    --wait-timeout 120 --fail-on critical --fail-on-incomplete \
+    --out artifacts/afford --print-summary-json
 ```
 
 Exit codes are the contract:
@@ -246,7 +251,7 @@ Exit codes are the contract:
 | 0 | no findings at or above `--fail-on` |
 | 1 | findings at or above `--fail-on` (artifacts still written) |
 | 2 | usage or configuration error |
-| 3 | the run could not complete (browser, credentials, zero pages captured) |
+| 3 | the run could not complete (browser, credentials, zero pages captured, timeout or incomplete when requested) |
 
 `--fail-on` accepts `blocker`, `critical` (default), `major`, `minor`, `info`, or
 `never`. A run that captures no page exits 3: a clean report from a crawl that saw
@@ -256,10 +261,11 @@ nothing is the failure mode this tool exists to avoid. See [`docs/ci.md`](docs/c
 
 ```sh
 make build
-make test        # unit tests
-make canary      # the tool's own regression gate, about 48 minutes
-make mcp-smoke   # JSON-RPC over stdio against the shipped binary
-make ci          # llocal-ci: format, vet, build, test, mcp-smoke, canary
+make test          # unit tests
+make canary-smoke  # fast PR gate: core defects + artifact contract
+make canary        # full regression gate, nightly/release
+make mcp-smoke     # JSON-RPC over stdio against the shipped binary
+make ci            # llocal-ci: format, vet, build, test, mcp-smoke, canary-smoke
 ```
 
 The canary fixture is an app with planted defects and a ground-truth table in

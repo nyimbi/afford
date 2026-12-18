@@ -35,7 +35,7 @@ flowchart LR
     STORE --> ART["HTML, JSON, JUnit, Markdown, images"]
 ```
 
-Two entry points share one checking engine. The command line runs a wave crawl.
+Two entry points share one checking engine. The command line runs a queued crawl.
 The MCP server checks one page, or a bounded crawl, on request. Neither entry point
 has a rule the other lacks; a check added to one path is added to both or it is
 not finished.
@@ -110,8 +110,8 @@ sequenceDiagram
     participant O as Oracles
     participant S as Store
     C->>R: Run(host, authResult)
-    R->>B: one context per worker
-    loop each wave of the frontier
+    R->>B: acquire a pooled worker context
+    loop until the frontier queue drains
         R->>B: new page per URL
         B-->>R: DOM, console, requests
         R->>R: scan, screenshot, compare visual
@@ -128,17 +128,20 @@ sequenceDiagram
     C->>S: write report
 ```
 
-The crawler is breadth-first in waves. Every URL in the current wave is visited
-concurrently, one task per URL, with a pool of browser contexts sized by
-`[limits] concurrency`. URLs discovered during a wave form the next wave. The
-frontier carries each URL's depth; a discovered link is enqueued at `depth + 1`.
-This matters: an earlier version hardcoded depth zero, so every page claimed depth
-zero, the depth budget never applied, and the deep-link check could not fire.
+The crawler uses a work queue with `[limits] concurrency` workers. Each worker
+pops the next URL, visits it, and appends newly discovered URLs to the same
+queue; a worker waits while the queue is empty but another worker is still
+visiting. The frontier carries each URL's depth; a discovered link is enqueued at
+`depth + 1`. This matters: an earlier version hardcoded depth zero, so every page
+claimed depth zero, the depth budget never applied, and the deep-link check could
+not fire.
 
-Before the first wave, `Runner.Run` authenticates once, then creates one
-`BrowserContext` per worker from the same storage state. Workers never share a
-context, so cookies and local storage cannot interleave between pages being probed
-at the same time. The store serializes its writes with a mutex.
+Before the queue starts, `Runner.Run` authenticates once, then creates
+`[limits] concurrency` worker contexts from the same storage state. Each context
+is pooled and reused for one page visit at a time; a session refresh closes the
+stale context and replaces it. Workers never share a context, so cookies and
+local storage cannot interleave between pages being probed at the same time. The
+store serializes its writes with a mutex.
 
 ## Crawl and discovery
 
@@ -305,9 +308,10 @@ trade was made in favor of a small, bounded miss.
 
 ## Settling
 
-`browser.Settle` waits for the load state, then for network idle with a timeout of
-`min(2500ms, settle_ms)`, then polls the DOM node count up to ten times with
-`quiet_ms` between polls. The page is settled when two consecutive counts match.
+`browser.Settle` waits for the load state, then for network idle bounded by
+`network_idle_ms` (the wait is skipped when it is zero), then polls the DOM node
+count up to ten times with `quiet_ms` between polls. The page is settled when two
+consecutive counts match.
 
 The algorithm is a heuristic, and its floor is visible in the numbers: with the
 defaults, a fast local page settles in roughly 700 to 900 milliseconds because
@@ -375,7 +379,10 @@ A run writes `run.jsonl`, an append-only log of four event kinds:
 
 `Store` keeps the same data in memory and writes each event as it happens. Opening
 an existing log replays it, rebuilding pages, findings, the merge index and probe
-counts. A truncated final line is ignored, which is what a crash mid-write looks
+counts. The gate and report phases use the store's live slices in place rather
+than taking a second full snapshot, so a completed run holds one finding slice,
+not one per artifact. JUnit and HTML build page-to-finding indices over that
+slice. A truncated final line is ignored, which is what a crash mid-write looks
 like.
 
 JSONL was chosen over SQLite for three reasons: no cgo dependency, a single
@@ -411,7 +418,8 @@ issues still leaves a full report for the person who has to fix them.
 
 ## MCP server
 
-`mcpserver.Server` wraps the checker and the crawler behind three tools.
+`mcpserver.Server` wraps the checker and the crawler behind the six synchronous
+tools plus background crawl jobs (`start_crawl`, `get_job`, `cancel_job`).
 Initialization is lazy and guarded by `sync.Once`: the first tool call starts
 Playwright and authenticates; later calls reuse the host and session. A failure is
 cached and returned as a tool error with an actionable message, so a missing
@@ -537,8 +545,10 @@ Primary-role affordances are recorded in `Runner.affordance` during the main vis
 
 ## Concurrency and failure handling
 
-The crawler uses one goroutine per URL in the current wave, bounded by a pool of
-browser contexts. The frontier and the template counters are protected by a mutex.
+The crawler uses `[limits] concurrency` workers pulling from one queue, each with
+a pooled browser context. With `[limits] probe_concurrency` above 1, one page's
+controls are probed in small isolated contexts and their observations are
+recorded in control order; the CI profiles use 2, the default stays serial. The frontier and the template counters are protected by a mutex.
 The store serializes writes. Each worker owns its context, and no page is shared
 between workers.
 
@@ -548,7 +558,7 @@ ambiguous, so it does not.
 
 A panic inside a page visit is caught in the worker and recorded as
 `E_HARNESS_TIMEOUT` with the error, so one bad page does not end the run. A global
-`[run] timeout_secs` deadline stops the next wave and records the remaining
+`[run] timeout_secs` deadline stops the workers and records the remaining
 frontier as not tested. A browser launch failure or an authentication failure ends
 the run with exit code 3 before any report claims success.
 
@@ -604,6 +614,20 @@ the output and drive the MCP tools; it does not decide what counts as a defect.
 **Playwright over Selenium, Cypress, Puppeteer or raw CDP.** Playwright provides
 auto-waiting, storage state, multi-context isolation, tracing and one API across
 three engines. The alternatives lose at least one of those.
+
+## Observability
+
+Each run records `phase_ms` (`wait`, `auth`, `crawl`, `viewport_pass`, `role_pass`,
+`gate`) and `audit_ms` (`axe`, `keyboard`, `visual`) in the summary. `--debug-timings` prints them to stderr.
+The summary also carries the active profile, total/per-phase wait time, timeout
+and incomplete flags, auth refresh counts, and the bundled axe version.
+
+## CI profiles
+
+`run.profile` applies a preset before explicit CLI flags: `thorough` (default),
+`ci-standard` (smaller budgets, six workers, shorter settles) and `ci-smoke`
+(25 pages, depth 2, no a11y/keyboard/scroll capture, fail-on-incomplete). The
+profile name is recorded in the summary so a run's cost is attributable.
 
 ## Extension points
 

@@ -75,3 +75,75 @@ func TestUnknownKeyIsRefusedByName(t *testing.T) {
 		t.Fatalf("a key in the wrong table must be refused by name: %v", err)
 	}
 }
+
+func TestProfilesApplyExpectedBudgets(t *testing.T) {
+	cfg := Default()
+	if err := cfg.ApplyProfile("ci-smoke"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Run.Depth != "smoke" || cfg.Limits.MaxPages != 25 || cfg.Limits.Concurrency != 6 {
+		t.Fatalf("ci-smoke profile not applied: %+v", cfg.Run)
+	}
+	if !cfg.Run.FailOnIncomplete || cfg.Run.A11y || cfg.Run.Keyboard {
+		t.Fatalf("ci-smoke must be fast and strict about incompleteness")
+	}
+	cfg = Default()
+	if err := cfg.ApplyProfile("ci-standard"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.MaxPages != 100 || cfg.Limits.ProbeConcurrency != 2 {
+		t.Fatalf("ci-standard profile not applied: %+v", cfg.Limits)
+	}
+	if cfg.Limits.NetworkIdleMS != 800 || cfg.Run.ScrollWaitMS != 150 || cfg.Run.ActionSettleMS != 700 {
+		t.Fatalf("ci-standard timings wrong: idle=%d scroll=%d action=%d",
+			cfg.Limits.NetworkIdleMS, cfg.Run.ScrollWaitMS, cfg.Run.ActionSettleMS)
+	}
+	cfg = Default()
+	if err := cfg.ApplyProfile("ci-smoke"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.NetworkIdleMS != 0 || cfg.Run.ScrollWaitMS != 0 || cfg.Run.ActionSettleMS != 500 {
+		t.Fatalf("ci-smoke timings wrong: idle=%d scroll=%d action=%d",
+			cfg.Limits.NetworkIdleMS, cfg.Run.ScrollWaitMS, cfg.Run.ActionSettleMS)
+	}
+	if err := cfg.ApplyProfile("nonsense"); err == nil {
+		t.Fatal("unknown profile must fail")
+	}
+}
+
+func TestValidateWaitAndShard(t *testing.T) {
+	cfg := Default()
+	cfg.Run.BaseURL = "http://app.test"
+	cfg.Run.WaitForURL = "http://evil.test"
+	cfg.Run.WaitTimeoutSecs = 1
+	cfg.Run.WaitIntervalMS = 10
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("wait_for_url on another host must be refused")
+	}
+	cfg = Default()
+	cfg.Run.BaseURL = "http://app.test"
+	cfg.Run.ShardIndex = 2
+	cfg.Run.ShardTotal = 2
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("shard index outside the shard count must be refused")
+	}
+}
+
+func TestAllowsHostIsOnePolicy(t *testing.T) {
+	cfg := Default()
+	cfg.Run.BaseURL = "http://app.test/"
+	cfg.Scope.AllowHosts = []string{"other.test"}
+	if !cfg.AllowsHost("http://app.test/a") {
+		t.Fatal("the configured origin must be allowed")
+	}
+	if !cfg.AllowsHost("http://other.test/b") {
+		t.Fatal("allow_hosts must be honored")
+	}
+	if cfg.AllowsHost("http://evil.test/") {
+		t.Fatal("an unrelated host must be refused")
+	}
+	cfg.MCP.AllowAnyHost = true
+	if !cfg.AllowsHost("http://evil.test/") {
+		t.Fatal("allow_any_host must lift the host gate")
+	}
+}

@@ -2,11 +2,13 @@
 package report
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,27 +28,33 @@ type Payload struct {
 }
 
 func Write(st *store.Store, runID, baseDir string, summary model.Summary, embed bool) (string, error) {
-	pages, findings := st.Snapshot()
-	model.SortFindings(findings)
-	payload := Payload{Summary: summary, Pages: pages, Findings: findings, Links: st.LinkRecords()}
-
-	blob, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(baseDir, "report.json"), blob, 0o644); err != nil {
+	outRoot := filepath.Dir(filepath.Dir(baseDir))
+	if warning := updateLatestSymlink(outRoot, runID); warning != "" {
+		summary.CoverageWarnings = append(summary.CoverageWarnings, warning)
+		summary.NotTested = append(summary.NotTested, warning)
+	}
+	pages, findings, links := st.View()
+	model.SortFindings(findings)
+	payload := Payload{Summary: summary, Pages: pages, Findings: findings, Links: links}
+
+	summaryBlob, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(baseDir, "junit.xml"), []byte(junit(payload)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(baseDir, "summary.json"), summaryBlob, 0o644); err != nil {
 		return "", err
 	}
-	if sarifBlob, err := sarif.Render(findings, "0.1.0"); err == nil {
-		if err := os.WriteFile(filepath.Join(baseDir, "results.sarif"), sarifBlob, 0o644); err != nil {
-			return "", err
-		}
+	if err := writeJSON(filepath.Join(baseDir, "report.json"), summary, st); err != nil {
+		return "", err
+	}
+	if err := writeJUnit(filepath.Join(baseDir, "junit.xml"), summary, pages, st); err != nil {
+		return "", err
+	}
+	if err := writeSARIF(filepath.Join(baseDir, "results.sarif"), st); err != nil {
+		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(baseDir, "summary.md"), []byte(markdown(payload)), 0o644); err != nil {
 		return "", err
@@ -55,7 +63,247 @@ func Write(st *store.Store, runID, baseDir string, summary model.Summary, embed 
 	if err := os.WriteFile(page, []byte(buildHTML(payload, baseDir, embed)), 0o644); err != nil {
 		return "", err
 	}
+	if err := writeLatestJSON(outRoot, baseDir, runID); err != nil {
+		return "", err
+	}
+	if err := writeAgentCard(baseDir, summary); err != nil {
+		return "", err
+	}
 	return page, nil
+}
+
+// updateLatestSymlink points <out>/latest at runs/<runID>. A platform that
+// cannot create symlinks still gets latest.json and a coverage warning.
+func updateLatestSymlink(outRoot, runID string) string {
+	link := filepath.Join(outRoot, "latest")
+	target := filepath.Join("runs", runID)
+	if info, err := os.Lstat(link); err == nil {
+		if info.Mode()&os.ModeSymlink == 0 {
+			return "latest symlink unavailable: " + link + " exists and is not a symlink"
+		}
+		_ = os.Remove(link)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		return "latest symlink unavailable (" + err.Error() + ")"
+	}
+	return ""
+}
+
+func writeLatestJSON(outRoot, baseDir, runID string) error {
+	rel := func(name string) string {
+		return filepath.ToSlash(filepath.Join("runs", runID, name))
+	}
+	blob, err := json.MarshalIndent(map[string]string{
+		"run_id":       runID,
+		"run_dir":      filepath.ToSlash(filepath.Join("runs", runID)),
+		"report_json":  rel("report.json"),
+		"report_html":  rel("report.html"),
+		"summary_json": rel("summary.json"),
+		"junit":        rel("junit.xml"),
+		"sarif":        rel("results.sarif"),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	_ = baseDir
+	return os.WriteFile(filepath.Join(outRoot, "latest.json"), blob, 0o644)
+}
+
+func writeJSON(path string, summary model.Summary, st *store.Store) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	write := func(value any) error {
+		blob, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(blob)
+		return err
+	}
+	if _, err := io.WriteString(f, `{"summary":`); err != nil {
+		return err
+	}
+	if err := write(summary); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, `,"pages":[`); err != nil {
+		return err
+	}
+	first := true
+	if err := st.EachPage(func(page model.Page) error {
+		if !first {
+			if _, err := io.WriteString(f, ","); err != nil {
+				return err
+			}
+		}
+		first = false
+		return write(page)
+	}); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, `],"findings":[`); err != nil {
+		return err
+	}
+	first = true
+	if err := st.EachFinding(func(finding model.Finding) error {
+		if !first {
+			if _, err := io.WriteString(f, ","); err != nil {
+				return err
+			}
+		}
+		first = false
+		return write(finding)
+	}); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, `],"links":[`); err != nil {
+		return err
+	}
+	first = true
+	if err := st.EachLink(func(link model.LinkRecord) error {
+		if !first {
+			if _, err := io.WriteString(f, ","); err != nil {
+				return err
+			}
+		}
+		first = false
+		return write(link)
+	}); err != nil {
+		return err
+	}
+	_, err = io.WriteString(f, "]}")
+	return err
+}
+
+func writeJUnit(path string, summary model.Summary, pages []model.Page, st *store.Store) error {
+	byPage := map[string][]int{}
+	covered := map[string]bool{}
+	for _, page := range pages {
+		covered[page.URL] = true
+	}
+	var runLevel []int
+	failures := 0
+	index := 0
+	if err := st.EachFinding(func(f model.Finding) error {
+		if !covered[f.PageURL] {
+			runLevel = append(runLevel, index)
+			index++
+			return nil
+		}
+		byPage[f.PageURL] = append(byPage[f.PageURL], index)
+		index++
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, page := range pages {
+		if _, failed := junitCaseForIndices(st, page.URL, "afford.pages", byPage[page.URL]); failed {
+			failures++
+		}
+	}
+	if len(runLevel) > 0 {
+		if _, failed := junitCaseForIndices(st, "afford.run", "afford", runLevel); failed {
+			failures++
+		}
+	}
+	tests := len(pages)
+	if len(runLevel) > 0 {
+		tests++
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, xml.Header); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(f, `<testsuite name="afford" tests="%d" failures="%d" timestamp="%s">`,
+		tests, failures, summary.StartedAt.Format(time.RFC3339)); err != nil {
+		return err
+	}
+	props := junitPropertyList{Properties: []junitProperty{
+		{Name: "profile", Value: summary.Profile},
+		{Name: "partial", Value: fmt.Sprint(summary.Partial)},
+		{Name: "incomplete", Value: fmt.Sprint(summary.Incomplete)},
+	}}
+	if blob, err := xml.Marshal(props); err == nil {
+		if _, err := f.Write(blob); err != nil {
+			return err
+		}
+	}
+	writeCase := func(c junitCase) error {
+		blob, err := xml.Marshal(c)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(blob)
+		return err
+	}
+	for _, page := range pages {
+		c, _ := junitCaseForIndices(st, page.URL, "afford.pages", byPage[page.URL])
+		if err := writeCase(c); err != nil {
+			return err
+		}
+	}
+	if len(runLevel) > 0 {
+		c, _ := junitCaseForIndices(st, "afford.run", "afford", runLevel)
+		if err := writeCase(c); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(f, `</testsuite>`)
+	return err
+}
+
+func junitCaseForIndices(st *store.Store, name, classname string, indices []int) (junitCase, bool) {
+	findings := make([]model.Finding, 0, len(indices))
+	for _, i := range indices {
+		if f, ok := st.FindingAt(i); ok {
+			findings = append(findings, f)
+		}
+	}
+	return junitCaseFor(name, classname, findings)
+}
+
+func junitCaseFor(name, classname string, findings []model.Finding) (junitCase, bool) {
+	c := junitCase{Name: name, Classname: classname}
+	var codes []string
+	var bodies []string
+	for _, f := range findings {
+		if !f.Gates() {
+			c.SystemOut = append(c.SystemOut, "not gating ("+f.Status+f.Confidence+") "+f.Code+": "+f.Title)
+			continue
+		}
+		switch f.Severity {
+		case model.Blocker, model.Critical, model.Major:
+			codes = append(codes, f.Code)
+			body := f.Code + ": " + f.Title
+			if len(f.Evidence) > 0 {
+				body += "\n" + strings.Join(f.Evidence, "\n")
+			}
+			bodies = append(bodies, body)
+		default:
+			c.SystemOut = append(c.SystemOut, f.Code+": "+f.Title)
+		}
+	}
+	if len(codes) > 0 {
+		c.Failure = &junitFailure{Message: strings.Join(codes, ", "), Body: strings.Join(bodies, "\n\n")}
+		return c, true
+	}
+	return c, false
+}
+
+func writeSARIF(path string, st *store.Store) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return sarif.WriteStream(f, st.EachFinding, "0.1.0")
 }
 
 func esc(s string) string { return html.EscapeString(s) }
@@ -493,6 +741,9 @@ func gateLine(s model.Summary) string {
 	if s.Unconfirmed > 0 {
 		parts = append(parts, fmt.Sprintf("%d unconfirmed", s.Unconfirmed))
 	}
+	if s.Partial {
+		parts = append(parts, "partial: "+s.PartialReason)
+	}
 	if len(parts) == 0 {
 		return ""
 	}
@@ -651,22 +902,48 @@ type junitFailure struct {
 }
 
 type junitCase struct {
+	XMLName   xml.Name      `xml:"testcase"`
 	Name      string        `xml:"name,attr"`
 	Classname string        `xml:"classname,attr"`
 	Failure   *junitFailure `xml:"failure,omitempty"`
 	SystemOut []string      `xml:"system-out,omitempty"`
 }
 
+type junitProperty struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:"value,attr"`
+}
+
+type junitProperties struct {
+	Properties []junitProperty `xml:"property"`
+}
+
+type junitPropertyList struct {
+	XMLName    xml.Name        `xml:"properties"`
+	Properties []junitProperty `xml:"property"`
+}
+
 type junitSuite struct {
-	XMLName   xml.Name    `xml:"testsuite"`
-	Name      string      `xml:"name,attr"`
-	Tests     int         `xml:"tests,attr"`
-	Failures  int         `xml:"failures,attr"`
-	Timestamp string      `xml:"timestamp,attr"`
-	Cases     []junitCase `xml:"testcase"`
+	XMLName    xml.Name        `xml:"testsuite"`
+	Name       string          `xml:"name,attr"`
+	Tests      int             `xml:"tests,attr"`
+	Failures   int             `xml:"failures,attr"`
+	Timestamp  string          `xml:"timestamp,attr"`
+	Properties junitProperties `xml:"properties"`
+	Cases      []junitCase     `xml:"testcase"`
 }
 
 func junit(p Payload) string {
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	enc.Indent("", "  ")
+	if err := enc.Encode(junitDoc(p)); err != nil {
+		return ""
+	}
+	return xml.Header + buf.String() + "\n"
+}
+
+func junitDoc(p Payload) junitSuite {
 	byPage := map[string][]model.Finding{}
 	for _, f := range p.Findings {
 		byPage[f.PageURL] = append(byPage[f.PageURL], f)
@@ -730,13 +1007,14 @@ func junit(p Payload) string {
 		Tests:     len(cases),
 		Failures:  failures,
 		Timestamp: p.Summary.StartedAt.Format(time.RFC3339),
-		Cases:     cases,
+		Properties: junitProperties{Properties: []junitProperty{
+			{Name: "profile", Value: p.Summary.Profile},
+			{Name: "partial", Value: fmt.Sprint(p.Summary.Partial)},
+			{Name: "incomplete", Value: fmt.Sprint(p.Summary.Incomplete)},
+		}},
+		Cases: cases,
 	}
-	blob, err := xml.MarshalIndent(suite, "", "  ")
-	if err != nil {
-		return ""
-	}
-	return xml.Header + string(blob) + "\n"
+	return suite
 }
 
 func markdown(p Payload) string {
@@ -786,4 +1064,30 @@ func markdown(p Payload) string {
 		}
 	}
 	return b.String()
+}
+
+// WriteGitHubAnnotations writes workflow commands for findings a reviewer must
+// act on. It is a separate file so a non-GitHub CI ignores it.
+func WriteGitHubAnnotations(st *store.Store, dir string) (string, error) {
+	_, findings, _ := st.View()
+	var b strings.Builder
+	for _, f := range findings {
+		if !f.Gates() || f.Rank() > model.SeverityOrder[model.Major] {
+			continue
+		}
+		msg := f.Title
+		if f.Element != "" {
+			msg += ": " + f.Element
+		}
+		if len(f.Evidence) > 0 {
+			msg += " — " + f.Evidence[0]
+		}
+		msg = strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(msg)
+		fmt.Fprintf(&b, "::error file=%s,line=1,title=%s::%s\n", f.PageURL, f.Code, msg)
+	}
+	path := filepath.Join(dir, "github-annotations.txt")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
 }

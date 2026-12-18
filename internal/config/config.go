@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -22,6 +23,8 @@ type Config struct {
 	Limits  LimitsConfig  `toml:"limits"`
 	MCP     MCPConfig     `toml:"mcp"`
 	Uploads UploadsConfig `toml:"uploads"`
+	Fields  FieldsConfig  `toml:"fields"`
+	Actions ActionsConfig `toml:"actions"`
 	Popups  PopupsConfig  `toml:"popups"`
 	Visual  VisualConfig  `toml:"visual"`
 
@@ -31,6 +34,21 @@ type Config struct {
 	Privacy   PrivacyConfig   `toml:"privacy"`
 	Fixtures  FixturesConfig  `toml:"fixtures"`
 	Routes    RoutesConfig    `toml:"routes"`
+}
+
+// ActionsConfig runs a small fixed script before a page is scanned. It exists for
+// state the crawler cannot infer: open a menu, fill a tenant field, wait for a
+// shell. It never runs arbitrary JavaScript.
+type ActionsConfig struct {
+	Before []BeforeAction `toml:"before"`
+}
+
+type BeforeAction struct {
+	Route     string `toml:"route"`
+	WaitFor   string `toml:"wait_for"`
+	Click     string `toml:"click"`
+	Fill      string `toml:"fill"` // selector=value
+	TimeoutMS int    `toml:"timeout_ms"`
 }
 
 // PrivacyConfig controls what a screenshot may show. Password fields are always
@@ -111,14 +129,15 @@ type BaselineConfig struct {
 // VisualConfig governs screenshot comparison. Off by default: a visual gate is
 // only meaningful once you have decided what a baseline is and where it lives.
 type VisualConfig struct {
-	Enabled        bool     `toml:"enabled"`
-	UpdateBaseline bool     `toml:"update_baseline"`
-	ThresholdPct   float64  `toml:"threshold_pct"`
-	Tolerance      int      `toml:"tolerance"`
-	MaxDiffPixels  int      `toml:"max_diff_pixels"`
-	Mask           []string `toml:"mask"`
-	Ignore         []string `toml:"ignore"`
-	Dir            string   `toml:"dir"`
+	Enabled            bool     `toml:"enabled"`
+	UpdateBaseline     bool     `toml:"update_baseline"`
+	ThresholdPct       float64  `toml:"threshold_pct"`
+	Tolerance          int      `toml:"tolerance"`
+	MaxDiffPixels      int      `toml:"max_diff_pixels"`
+	IgnoreAntialiasing bool     `toml:"ignore_antialiasing"`
+	Mask               []string `toml:"mask"`
+	Ignore             []string `toml:"ignore"`
+	Dir                string   `toml:"dir"`
 	// UpdatePages limits baseline updates to routes matching these globs; empty
 	// means --update-baseline updates every page.
 	UpdatePages []string `toml:"update_pages"`
@@ -128,18 +147,27 @@ type VisualConfig struct {
 
 // PopupsConfig controls what happens to pages a control opens in a new tab.
 type PopupsConfig struct {
-	Mode string `toml:"mode"` // capture | off
-	Max  int    `toml:"max"`
+	Mode         string `toml:"mode"` // capture | off
+	Max          int    `toml:"max"`
+	CaptureEarly bool   `toml:"capture_early"`
 }
 
 // UploadsConfig maps a file input to a fixture. Every rule is a local path or
 // a name inside Dir; the browser never receives a path the operator did not
 // choose, and a missing fixture degrades to a synthesized file.
 type UploadsConfig struct {
-	Dir      string            `toml:"dir"`
-	Default  string            `toml:"default"`
-	ByName   map[string]string `toml:"by_name"`
-	ByAccept map[string]string `toml:"by_accept"`
+	Dir        string            `toml:"dir"`
+	Default    string            `toml:"default"`
+	ByName     map[string]string `toml:"by_name"`
+	ByAccept   map[string]string `toml:"by_accept"`
+	BySelector map[string]string `toml:"by_selector"`
+}
+
+// FieldsConfig overrides the value afford submits for a field. Values are
+// explicit; afford never runs JavaScript from config.
+type FieldsConfig struct {
+	ByName     map[string]string `toml:"by_name"`
+	BySelector map[string]string `toml:"by_selector"`
 }
 
 // MCPConfig governs the agent-facing server. An agent can name any URL, so the
@@ -154,6 +182,7 @@ type MCPConfig struct {
 type RunConfig struct {
 	BaseURL     string `toml:"base_url"`
 	Out         string `toml:"out"`
+	Profile     string `toml:"profile"`
 	Depth       string `toml:"depth"`
 	Headful     bool   `toml:"headful"`
 	Viewport    []int  `toml:"viewport"`
@@ -161,6 +190,37 @@ type RunConfig struct {
 	EmbedImages bool   `toml:"embed_images"`
 	Browser     string `toml:"browser"`
 	TimeoutSecs int    `toml:"timeout_secs"`
+	// FailOnIncomplete turns a partial run (budget or deadline) into exit 3.
+	FailOnIncomplete bool `toml:"fail_on_incomplete"`
+	// WaitForURL and WaitTimeoutSecs poll the app before the browser starts.
+	WaitForURL      string `toml:"wait_for_url"`
+	WaitTimeoutSecs int    `toml:"wait_timeout_secs"`
+	WaitIntervalMS  int    `toml:"wait_interval_ms"`
+	// Capture switches control per-page work.
+	Screenshot     bool `toml:"screenshot"`
+	ScrollCapture  bool `toml:"scroll_capture"`
+	StabilityCheck bool `toml:"stability_check"`
+	TextAudit      bool `toml:"text_audit"`
+	ImageAudit     bool `toml:"image_audit"`
+	CheckLinks     bool `toml:"check_links"`
+	// Audit sampling; 0 means every unique template.
+	A11ySample      int      `toml:"a11y_sample"`
+	KeyboardSample  int      `toml:"keyboard_sample"`
+	KeyboardMaxTabs int      `toml:"keyboard_max_tabs"`
+	AxeTags         []string `toml:"axe_tags"`
+	ScrollWaitMS    int      `toml:"scroll_wait_ms"`
+	ActionSettleMS  int      `toml:"action_settle_ms"`
+	// Diff-targeted scans and sharding.
+	ChangedRoutesFile string `toml:"changed_routes_file"`
+	MaxRoutesFromDiff int    `toml:"max_routes_from_diff"`
+	Discover          bool   `toml:"discover"`
+	ShardIndex        int    `toml:"shard_index"`
+	ShardTotal        int    `toml:"shard_total"`
+	// Network controls.
+	Proxy             string            `toml:"proxy"`
+	IgnoreHTTPSErrors *bool             `toml:"ignore_https_errors"`
+	BlockHosts        []string          `toml:"block_hosts"`
+	ExtraHeaders      map[string]string `toml:"extra_headers"`
 	// Confirm re-probes a control that produced a suspect finding once from a
 	// fresh load; a finding that does not reproduce is reported as unconfirmed
 	// and does not fail the gate.
@@ -187,11 +247,14 @@ type ScopeConfig struct {
 
 type AuthConfig struct {
 	Mode               string            `toml:"mode"`
+	RefreshLimit       int               `toml:"refresh_limit"`
+	RefreshOnStatuses  []int             `toml:"refresh_on_statuses"`
 	LoginURL           string            `toml:"login_url"`
 	UsernameField      string            `toml:"username_field"`
 	PasswordField      string            `toml:"password_field"`
 	SubmitSelector     string            `toml:"submit_selector"`
 	StorageState       string            `toml:"storage_state"`
+	Script             string            `toml:"script"`
 	SuccessURLContains string            `toml:"success_url_contains"`
 	UsernameEnv        string            `toml:"username_env"`
 	PasswordEnv        string            `toml:"password_env"`
@@ -297,22 +360,31 @@ type LimitsConfig struct {
 	ProbeTimeoutMS          int `toml:"probe_timeout_ms"`
 	SettleMS                int `toml:"settle_ms"`
 	QuietMS                 int `toml:"quiet_ms"`
+	NetworkIdleMS           int `toml:"network_idle_ms"`
+	MaxLinkChecks           int `toml:"max_link_checks"`
+	ProbeConcurrency        int `toml:"probe_concurrency"`
 }
 
 func Default() Config {
 	return Config{
 		Run: RunConfig{
-			Out: ".afford", Depth: "standard", Viewport: []int{1280, 900},
+			Out: ".afford", Profile: "thorough", Depth: "standard", Viewport: []int{1280, 900},
 			Browser: "chromium", TimeoutSecs: 900, Confirm: true,
 			Reveal: 4, ScrollSteps: 5, A11y: true, Keyboard: true,
+			WaitIntervalMS: 1000, Screenshot: true, ScrollCapture: true,
+			StabilityCheck: true, TextAudit: true, ImageAudit: true,
+			KeyboardMaxTabs: 120, ScrollWaitMS: 250, ActionSettleMS: 1000,
+			MaxRoutesFromDiff: 50,
+			AxeTags:           []string{"wcag2a", "wcag2aa", "wcag21a", "wcag21aa"},
 		},
 		Scope: ScopeConfig{
 			Include: []string{"/**"},
 			Exclude: []string{"/logout", "/signout", "/sign-out", "/api/**"},
 		},
 		Auth: AuthConfig{
-			Mode: "none", LoginURL: "/login",
-			UsernameEnv: "AFFORD_USERNAME", PasswordEnv: "AFFORD_PASSWORD",
+			Mode: "none", LoginURL: "/login", RefreshLimit: 3,
+			RefreshOnStatuses: []int{401, 403},
+			UsernameEnv:       "AFFORD_USERNAME", PasswordEnv: "AFFORD_PASSWORD",
 			LoginPathPatterns: []string{"login", "signin", "sign-in", "auth", "sso"},
 		},
 		Safety: SafetyConfig{SubmitForms: true},
@@ -320,15 +392,77 @@ func Default() Config {
 			MaxPages: 200, MaxDepth: 4, MaxInstancesPerTemplate: 3,
 			MaxControlsPerPage: 80, MaxFormsPerPage: 8, Concurrency: 3,
 			NavigationTimeoutMS: 15000, ProbeTimeoutMS: 8000,
-			SettleMS: 1200, QuietMS: 350,
+			SettleMS: 1200, QuietMS: 350, NetworkIdleMS: 1200,
+			MaxLinkChecks: 200, ProbeConcurrency: 1,
 		},
 		MCP:       MCPConfig{CallTimeoutSecs: 120, MaxControls: 40},
 		Uploads:   UploadsConfig{},
-		Popups:    PopupsConfig{Mode: "capture", Max: 5},
-		Visual:    VisualConfig{ThresholdPct: 0.1, Tolerance: 12, Dir: ".afford/baselines", MaxAgeDays: 90},
+		Popups:    PopupsConfig{Mode: "capture", Max: 5, CaptureEarly: true},
+		Visual:    VisualConfig{ThresholdPct: 0.1, Tolerance: 12, IgnoreAntialiasing: true, Dir: ".afford/baselines", MaxAgeDays: 90},
 		Readiness: ReadinessConfig{TimeoutMS: 8000},
 		Baseline:  BaselineConfig{File: ".afford/findings-baseline.json", SuppressFile: "afford.suppress.toml"},
 	}
+}
+
+// ApplyProfile applies a named preset. Explicit CLI flags are applied after
+// this so they still win.
+func (c *Config) ApplyProfile(profile string) error {
+	c.Run.Profile = profile
+	switch profile {
+	case "", "thorough":
+		c.Run.Profile = "thorough"
+		return nil
+	case "ci-standard":
+		c.Run.Depth = "standard"
+		c.Run.Confirm = true
+		c.Run.ScrollSteps = 2
+		c.Run.A11y = true
+		c.Run.Keyboard = true
+		c.Run.TimeoutSecs = 900
+		c.Run.FailOnIncomplete = false
+		c.Run.StabilityCheck = false
+		c.Run.ScrollCapture = true
+		c.Run.KeyboardMaxTabs = 60
+		c.Limits.MaxPages = 100
+		c.Limits.MaxDepth = 3
+		c.Limits.MaxControlsPerPage = 50
+		c.Limits.MaxFormsPerPage = 5
+		c.Limits.Concurrency = 6
+		c.Limits.SettleMS = 800
+		c.Limits.QuietMS = 200
+		c.Limits.NavigationTimeoutMS = 12000
+		c.Limits.ProbeTimeoutMS = 6000
+		c.Limits.NetworkIdleMS = 800
+		c.Limits.ProbeConcurrency = 2
+		c.Run.ScrollWaitMS = 150
+		c.Run.ActionSettleMS = 700
+		return nil
+	case "ci-smoke":
+		c.Run.Depth = "smoke"
+		c.Run.Confirm = false
+		c.Run.ScrollSteps = 0
+		c.Run.A11y = false
+		c.Run.Keyboard = false
+		c.Run.TimeoutSecs = 300
+		c.Run.FailOnIncomplete = true
+		c.Run.StabilityCheck = false
+		c.Run.ScrollCapture = false
+		c.Limits.MaxPages = 25
+		c.Limits.MaxDepth = 2
+		c.Limits.MaxControlsPerPage = 25
+		c.Limits.MaxFormsPerPage = 3
+		c.Limits.Concurrency = 6
+		c.Limits.SettleMS = 500
+		c.Limits.QuietMS = 100
+		c.Limits.NavigationTimeoutMS = 10000
+		c.Limits.ProbeTimeoutMS = 5000
+		c.Limits.NetworkIdleMS = 0
+		c.Limits.ProbeConcurrency = 2
+		c.Run.ScrollWaitMS = 0
+		c.Run.ActionSettleMS = 500
+		return nil
+	}
+	return fmt.Errorf("unknown run.profile %q (thorough, ci-standard, ci-smoke)", profile)
 }
 
 func Load(path string) (Config, error) {
@@ -349,7 +483,9 @@ func Load(path string) (Config, error) {
 			return cfg, fmt.Errorf("%s: unknown key(s): %s", path, strings.Join(names, ", "))
 		}
 	}
-	return cfg, cfg.Validate()
+	// Validation is the caller's job: CLI flags such as --base-url are applied
+	// after loading, and a config with no base_url is valid until they run.
+	return cfg, nil
 }
 
 func (c *Config) Validate() error {
@@ -374,9 +510,58 @@ func (c *Config) Validate() error {
 		problems = append(problems, "popups.mode must be capture or off")
 	}
 	switch c.Auth.Mode {
-	case "none", "form", "basic", "bearer", "storage":
+	case "none", "form", "basic", "bearer", "storage", "script":
 	default:
-		problems = append(problems, "auth.mode must be none|form|basic|bearer|storage")
+		problems = append(problems, "auth.mode must be none|form|basic|bearer|storage|script")
+	}
+	switch c.Run.Profile {
+	case "thorough", "ci-standard", "ci-smoke":
+	default:
+		problems = append(problems, "run.profile must be thorough|ci-standard|ci-smoke")
+	}
+	if c.Auth.Mode == "script" && strings.TrimSpace(c.Auth.Script) == "" {
+		problems = append(problems, "auth.script is required when auth.mode = \"script\"")
+	}
+	if c.Run.WaitTimeoutSecs < 0 {
+		problems = append(problems, "run.wait_timeout_secs must be >= 0")
+	}
+	if c.Run.WaitTimeoutSecs > 0 && c.Run.WaitIntervalMS <= 0 {
+		problems = append(problems, "run.wait_interval_ms must be > 0 when wait_timeout_secs is set")
+	}
+	if c.Run.WaitForURL != "" {
+		u, err := url.Parse(c.Run.WaitForURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			problems = append(problems, "run.wait_for_url must be an absolute http(s) URL")
+		}
+	}
+	if c.Run.ShardTotal > 0 {
+		if c.Run.ShardIndex < 0 {
+			problems = append(problems, "run.shard_index must be >= 0 when run.shard_total is set")
+		}
+		if c.Run.ShardIndex >= c.Run.ShardTotal {
+			problems = append(problems, "run.shard_index must be less than run.shard_total")
+		}
+	} else if c.Run.ShardIndex > 0 {
+		problems = append(problems, "run.shard_total must be set when run.shard_index is used")
+	}
+	if c.Run.WaitForURL != "" {
+		target, terr := url.Parse(c.Run.WaitForURL)
+		base, berr := url.Parse(c.Run.BaseURL)
+		if terr == nil && berr == nil && !strings.EqualFold(target.Host, base.Host) {
+			allowed := false
+			for _, host := range c.Scope.AllowHosts {
+				if strings.EqualFold(host, target.Host) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				problems = append(problems, "run.wait_for_url must share the base URL host or appear in scope.allow_hosts")
+			}
+		}
+	}
+	if c.Limits.NetworkIdleMS < 0 || c.Run.ScrollWaitMS < 0 || c.Run.ActionSettleMS < 0 {
+		problems = append(problems, "settle timings must be >= 0")
 	}
 	if len(c.Run.Viewport) != 2 || c.Run.Viewport[0] < 320 || c.Run.Viewport[1] < 320 {
 		problems = append(problems, "run.viewport must be [width, height] of at least 320")
@@ -427,9 +612,14 @@ const Example = `# afford.toml — copy next to the app you are testing.
 
 [run]
 base_url = "http://localhost:3000"
+profile = "thorough"     # thorough | ci-standard | ci-smoke
 depth = "standard"        # smoke | standard | deep
 concurrency = 3
 timeout_secs = 900        # hard wall for CI
+# fail_on_incomplete = false
+# wait_timeout_secs = 0
+# wait_for_url = "http://localhost:3000/health"
+# wait_interval_ms = 1000
 # viewport = [1280, 900]
 
 [scope]
@@ -437,7 +627,8 @@ include = ["/**"]
 exclude = ["/logout", "/signout", "/api/**"]
 
 [auth]
-mode = "none"             # none | form | basic | bearer | storage
+mode = "none"             # none | form | basic | bearer | storage | script
+# script = "scripts/login.sh"   # mode=script: must write $AFFORD_STORAGE_STATE
 # login_url = "/login"
 # username_field = "input[name=email]"
 # password_field = "input[type=password]"
@@ -454,6 +645,7 @@ extra_destructive = []
 enabled = false           # compare screenshots against .afford/baselines
 threshold_pct = 0.1       # percent of pixels that may differ
 tolerance = 12            # per-channel difference treated as identical
+ignore_antialiasing = true
 # max_diff_pixels = 100
 # mask = [".timestamp", ".live-indicator"]
 # ignore = ["/admin/**"]
@@ -484,6 +676,20 @@ suppress_file = "afford.suppress.toml"
 mode = "capture"          # capture | off
 max = 5
 
+[actions]
+# [[actions.before]]
+# route = "/checkout/**"
+# wait_for = "#ready"
+# click = "#open-details"
+# fill = "#email=qa@example.com"
+
+[fields]
+# Explicit valid values for fields the derived battery cannot satisfy.
+# [fields.by_name]
+# email = "qa@example.com"
+# [fields.by_selector]
+# "#tenant" = "acme"
+
 [uploads]
 # dir = "fixtures/uploads"
 # default = "sample.pdf"
@@ -491,6 +697,8 @@ max = 5
 # avatar = "avatar.png"
 # [uploads.by_accept]
 # "application/pdf" = "sample.pdf"
+# [uploads.by_selector]
+# "#avatar" = "avatar.png"
 
 [mcp]
 # The agent-facing server refuses URLs outside the configured origin unless
@@ -499,3 +707,16 @@ allow_any_host = false
 call_timeout_secs = 120
 max_controls = 40
 `
+
+// Save writes the effective configuration, for `afford resume` and for CI
+// artifacts that need to show exactly what was run.
+func Save(path string, cfg Config) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	enc := toml.NewEncoder(f)
+	enc.Indent = ""
+	return enc.Encode(cfg)
+}

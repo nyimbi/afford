@@ -19,6 +19,7 @@ import (
 
 	"github.com/nyimbi/afford/internal/config"
 	"github.com/nyimbi/afford/internal/model"
+	"github.com/nyimbi/afford/internal/payloads"
 )
 
 type File struct {
@@ -57,6 +58,11 @@ func Resolve(el model.Element, cfg config.UploadsConfig) (File, error) {
 	}
 	if name, ok := cfg.ByName[el.ID]; ok && name != "" {
 		return load(name, cfg)
+	}
+	for selector, name := range cfg.BySelector {
+		if name != "" && payloads.MatchesSelector(el, selector) {
+			return load(name, cfg)
+		}
 	}
 	for _, token := range acceptTokens(el) {
 		if name, ok := cfg.ByAccept[token]; ok && name != "" {

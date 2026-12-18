@@ -115,12 +115,38 @@ concurrency = 3
 |---|---|---|
 | `base_url` | required | Seed URL. Its origin is the crawl's origin. |
 | `out` | `.afford` | Artifact root. Runs go under `runs/<run-id>/`. |
+| `profile` | `thorough` | Named preset: `thorough`, `ci-standard` or `ci-smoke`. Explicit CLI flags win. |
 | `depth` | `standard` | Payload battery: `smoke`, `standard` or `deep`. |
 | `headful` | `false` | Show the browser window. Useful when debugging a probe. |
 | `viewport` | `[1280, 900]` | Viewport size in pixels. Used by screenshots, overflow checks and visual baselines. |
 | `embed_images` | `false` | Inline screenshots in the HTML report as data URIs. |
 | `browser` | `chromium` | `chromium`, `firefox` or `webkit`. |
 | `timeout_secs` | `900` | Wall clock budget for the whole run. `0` disables it. |
+| `fail_on_incomplete` | `false` | Exit 3 when budgets or the deadline leave work untested. |
+| `wait_for_url` | `""` | URL polled before the browser starts; empty means `base_url`. |
+| `wait_timeout_secs` | `0` | How long to wait for the app. `0` disables the wait. |
+| `wait_interval_ms` | `1000` | Poll interval for the wait. |
+| `screenshot` | `true` | Capture a screenshot per page. `--no-screenshot` turns it off. |
+| `scroll_capture` | `true` | Scroll-to-load before the capture scan. |
+| `stability_check` | `true` | Take a second screenshot to detect animated/repainting pages. |
+| `text_audit` | `true` | Run the rendered-text oracle. |
+| `image_audit` | `true` | Run the broken-image oracle. |
+| `check_links` | `false` | Also HEAD/GET in-scope links the crawler did not click. |
+| `a11y_sample` | `0` | Run axe on the first N route templates; `0` means all. |
+| `keyboard_sample` | `0` | Run the Tab pass on the first N route templates. |
+| `keyboard_max_tabs` | `120` | Upper bound on Tab presses per page. |
+| `axe_tags` | WCAG tags | axe runOnly tags; reported with `axe_version`. |
+| `scroll_wait_ms` | `250` | Pause after each scroll step. |
+| `action_settle_ms` | `1000` | Maximum action-settle poll window. |
+| `changed_routes_file` | `""` | Newline-delimited routes to scan instead of the seed crawl. |
+| `max_routes_from_diff` | `50` | Cap on routes read from `changed_routes_file`. |
+| `discover` | `false` | With a changed-routes file, crawl links beyond the list. |
+| `shard_index` | `0` | Zero-based shard index for distributed runs. |
+| `shard_total` | `0` | Number of shards; `0` means one unsplit run. |
+| `proxy` | `""` | Proxy URL for every browser context. |
+| `ignore_https_errors` | `true` | Ignore TLS errors (preview/staging certificates). |
+| `block_hosts` | `[]` | Substrings of request URLs to abort before they leave the browser. |
+| `extra_headers` | `{}` | Headers added to every context request. |
 
 ### `[scope]`
 
@@ -138,12 +164,15 @@ the page makes.
 
 | key | default | meaning |
 |---|---|---|
-| `mode` | `none` | `none`, `form`, `basic`, `bearer` or `storage`. |
+| `mode` | `none` | `none`, `form`, `basic`, `bearer`, `storage` or `script`. |
+| `refresh_limit` | `3` | Re-logins per worker before the run stops refreshing. |
+| `refresh_on_statuses` | `[401, 403]` | Document statuses that trigger a re-login retry. |
 | `login_url` | `/login` | Login page path, resolved against `base_url`. |
 | `username_field` | `""` | CSS selector. Empty means auto-detect. |
 | `password_field` | `""` | CSS selector. Empty means `input[type=password]`. |
 | `submit_selector` | `""` | CSS selector for the login button. Empty means the first submit control in the password field's form, then Enter. |
 | `storage_state` | `""` | Path to a Playwright storage state file. Written after a form login; reused by `mode = "storage"`. |
+| `script` | `""` | Shell command for `mode = "script"`; must write `$AFFORD_STORAGE_STATE`. |
 | `success_url_contains` | `""` | Extra success condition for a form login. |
 | `username_env` | `AFFORD_USERNAME` | Environment variable read first. |
 | `password_env` | `AFFORD_PASSWORD` | Environment variable read first. For `bearer` mode this holds the token. |
@@ -212,6 +241,9 @@ See [Gating on what changed](#gating-on-what-changed).
 | `probe_timeout_ms` | `8000` | Click, fill and submit timeout. |
 | `settle_ms` | `1200` | Network settling budget. |
 | `quiet_ms` | `350` | How long the DOM must stay unchanged before a page counts as settled. |
+| `network_idle_ms` | `1200` | Maximum network-idle wait; `0` skips it. |
+| `max_link_checks` | `200` | Budget for `run.check_links`. |
+| `probe_concurrency` | `1` | Reserved for within-page probe workers; `1` keeps the serial model. |
 
 ### `[mcp]`
 
@@ -222,6 +254,38 @@ See [Gating on what changed](#gating-on-what-changed).
 | `max_controls` | `40` | Default control cap for `check_page`. |
 | `default_read_only` | `false` | Make `check_page` behave like `inspect_page` unless `read_only` is explicitly false. |
 
+### `[actions]`
+
+Fixed pre-probe actions for routes the crawler cannot set up by inference.
+Actions run after the page load and before the scan. They never execute
+JavaScript from config.
+
+| key | meaning |
+|---|---|
+| `route` | Path glob the action applies to. |
+| `wait_for` | Selector that must become visible. |
+| `click` | Selector to click. |
+| `fill` | `selector=value`. |
+| `timeout_ms` | Per-action timeout, default `5000`. |
+
+```toml
+[[actions.before]]
+route = "/checkout/**"
+wait_for = "#ready"
+click = "#open-details"
+fill = "#email=qa@example.com"
+```
+
+### `[fields]`
+
+Explicit values for fields the derived battery cannot satisfy. This is a value
+override, not a script runner.
+
+| key | meaning |
+|---|---|
+| `by_name` | Map from input name/id to an exact valid value. |
+| `by_selector` | Map from a small selector (`#id`, `[name="x"]`, `input[name="x"]`) to a value. |
+
 ### `[uploads]`
 
 | key | default | meaning |
@@ -230,6 +294,7 @@ See [Gating on what changed](#gating-on-what-changed).
 | `default` | `""` | Fixture used when no rule matches. |
 | `by_name` | `{}` | Map from input name or id to fixture. |
 | `by_accept` | `{}` | Map from an `accept` token such as `image/*` or `application/pdf` to fixture. |
+| `by_selector` | `{}` | Map from a small selector (`#id`, `[name="x"]`) to a fixture. |
 
 See [File uploads](#file-uploads).
 
@@ -239,6 +304,7 @@ See [File uploads](#file-uploads).
 |---|---|---|
 | `mode` | `capture` | `capture` or `off`. |
 | `max` | `5` | Popups inspected per action. |
+| `capture_early` | `true` | Attach a collector to popup pages as soon as they open. |
 
 ### `[visual]`
 
@@ -249,6 +315,7 @@ See [File uploads](#file-uploads).
 | `threshold_pct` | `0.1` | Percentage of pixels that may differ before a finding is raised. |
 | `tolerance` | `12` | Per-channel difference treated as identical. |
 | `max_diff_pixels` | `0` | Absolute changed-pixel floor. `0` disables it. |
+| `ignore_antialiasing` | `true` | Ignore isolated edge pixels whose neighbours match. |
 | `mask` | `[]` | CSS selectors hidden in the screenshot, for clocks, ads and live indicators. |
 | `ignore` | `[]` | Path globs excluded from visual comparison. |
 | `dir` | `.afford/baselines` | Baseline store. |
@@ -335,6 +402,7 @@ Frequently used flags:
 | flag | effect |
 |---|---|
 | `--base-url URL` | Override `run.base_url`. |
+| `--profile NAME` | Apply `thorough`, `ci-standard` or `ci-smoke`; flags still win. |
 | `--out DIR` | Override `run.out`. |
 | `--depth MODE` | Override the payload battery. |
 | `--max-pages N`, `--max-depth N` | Lower the budgets for a quick run. |
@@ -345,18 +413,37 @@ Frequently used flags:
 | `--allow-delete`, `--allow-side-effects`, `--allow-destructive` | Grant mutation classes. |
 | `--visual`, `--update-baseline` | Turn on screenshot comparison. |
 | `--timeout SECONDS` | Wall clock budget. `0` disables it. |
+| `--wait-for-url URL`, `--wait-timeout SECONDS`, `--wait-interval-ms N` | Poll the app before starting the browser. |
 | `--fail-on LEVEL` | Exit 1 at or above this severity. Default `critical`. `never` always exits 0. |
+| `--fail-on-incomplete` | Exit 3 when the run is partial. |
+| `--no-screenshot` | Skip screenshots. |
+| `--format text\|json`, `--print-summary-json` | Machine-readable stdout result. |
+| `--github-annotations` | Write `github-annotations.txt` for GitHub Actions. |
+| `--debug-timings` | Print phase timings to stderr. |
+| `--changed-routes-file PATH`, `--max-routes-from-diff N`, `--discover` | Scan a route list instead of the whole crawl. |
+| `--shard-index N`, `--shard-total N` | Split URLs deterministically across workers. |
 | `--no-prompt` | Fail instead of asking for credentials. Required in CI. |
 | `--headful` | Show the browser. |
 | `--embed-images` | Inline screenshots in the HTML. |
 | `--quiet` | Suppress the console summary. Artifacts are still written. |
 
 The run prints severity counts, coverage numbers, the list of things it did not
-test, and the path to the report.
+test, the report path and the run directory.
+
+### Resume and shard merging
+
+```sh
+afford resume --run .afford/runs/20261206T000905Z-1b8541 --fail-on critical
+afford merge --runs run-a,run-b --out artifacts/afford
+```
+
+A run saves its effective config (`run.toml`) and a checkpoint every ten pages.
+`resume` reopens the same `run.jsonl`, skips pages already visited, and continues
+the pending frontier. `merge` combines sharded reports and recalculates counts.
 
 ## Authentication
 
-Five modes, selected with `[auth] mode`:
+Six modes, selected with `[auth] mode`:
 
 - `none`. No session. Public pages only.
 - `form`. Navigate to `login_url`, fill the username and password fields, submit,
@@ -371,6 +458,10 @@ Five modes, selected with `[auth] mode`:
   `Authorization: Bearer <token>`. `extra_headers` can supply other headers.
 - `storage`. Reuse a storage state file saved earlier, from this tool or from
   Playwright's `storage_state`.
+- `script`. Run `auth.script` with `AFFORD_BASE_URL`, `AFFORD_LOGIN_URL` and
+  `AFFORD_STORAGE_STATE` in the environment. The command must write Playwright
+  storage state to `$AFFORD_STORAGE_STATE`; afford verifies the file exists before
+  treating the session as established.
 
 Credentials come from the TTY prompt, `AFFORD_USERNAME` and `AFFORD_PASSWORD`, or
 the storage state file. They never enter argv, the report or the run log. The
@@ -799,6 +890,11 @@ submits. Use it first when mutation is unacceptable.
 | `depth` | string | server config | Payload battery. |
 | `submit` | boolean | `false` | Submit forms during the crawl. |
 
+**`start_crawl`** takes the same arguments and returns a job id immediately.
+**`get_job`** polls status (`running`, `succeeded`, `failed`, `cancelled`) and the
+result; **`cancel_job`** cancels a running sweep. This keeps an agent responsive
+during a long crawl.
+
 ### Results
 
 Every result has `structuredContent` and a short text digest. The digest gives the
@@ -849,10 +945,14 @@ Exit codes:
 | 0 | No findings at or above `--fail-on`. |
 | 1 | Findings at or above `--fail-on`. Artifacts are still written. |
 | 2 | Usage or configuration error. The run did not start. |
-| 3 | The run could not complete: browser launch, authentication, or zero pages captured. |
+| 3 | The run could not complete: browser launch, authentication, zero pages captured, a deadline timeout, or `--fail-on-incomplete` with a partial crawl. |
 
 A crawl that captures no page exits 3. A clean report from a crawl that saw
 nothing is the failure mode this tool exists to avoid.
+
+Each run also writes `summary.json` and updates `<out>/latest.json` (plus an
+`<out>/latest` symlink where the platform supports one) so CI can find the newest
+run without parsing directory names.
 
 Artifacts are written before the exit code is decided, including on partial runs.
 The `run.jsonl` log is append-only, so a crash mid-crawl leaves the pages already

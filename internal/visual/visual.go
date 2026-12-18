@@ -24,11 +24,17 @@ import (
 // Key identifies a baseline: the route template plus the viewport. Instances of
 // a template share a baseline, which is what makes detail pages comparable.
 func Key(template string, viewport []int) string {
+	return KeyFor(template, viewport, "")
+}
+
+// KeyFor includes the browser because font rasterization differs between
+// engines; a Chromium baseline must not compare against a WebKit render.
+func KeyFor(template string, viewport []int, browser string) string {
 	width, height := 0, 0
 	if len(viewport) == 2 {
 		width, height = viewport[0], viewport[1]
 	}
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%dx%d", template, width, height)))
+	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%dx%d|%s", template, width, height, browser)))
 	return hex.EncodeToString(sum[:])[:20]
 }
 
@@ -64,6 +70,13 @@ type Diff struct {
 // Compare diffs two PNGs. A size change is always a difference: the page
 // reflowed, which is a regression or a deliberate redesign, never noise.
 func Compare(baselinePNG, currentPNG []byte, tolerance int) (Diff, error) {
+	return CompareWithOptions(baselinePNG, currentPNG, tolerance, false)
+}
+
+// CompareWithOptions adds optional antialiasing suppression: a differing pixel
+// whose eight neighbours are within tolerance in both images is an edge, not a
+// layout change.
+func CompareWithOptions(baselinePNG, currentPNG []byte, tolerance int, ignoreAntialiasing bool) (Diff, error) {
 	baseline, err := png.Decode(bytes.NewReader(baselinePNG))
 	if err != nil {
 		return Diff{}, fmt.Errorf("decode baseline: %w", err)
@@ -91,6 +104,9 @@ func Compare(baselinePNG, currentPNG []byte, tolerance int) (Diff, error) {
 			br, bg, bblue, _ := baseline.At(bb.Min.X+x, bb.Min.Y+y).RGBA()
 			cr, cg, cblue, _ := current.At(cb.Min.X+x, cb.Min.Y+y).RGBA()
 			if channelDelta(br, cr, bg, cg, bblue, cblue) <= tolerance {
+				continue
+			}
+			if ignoreAntialiasing && isolatedEdge(baseline, current, bb, cb, x, y, tolerance) {
 				continue
 			}
 			changed++
@@ -137,6 +153,26 @@ func sizeChanged(current image.Image) Diff {
 		SizeChanged: true, Changed: total, Total: total, Pct: 100,
 		BBox: bounds, PNG: buf.Bytes(),
 	}
+}
+
+func isolatedEdge(baseline, current image.Image, bb, cb image.Rectangle, x, y, tolerance int) bool {
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			if dx == 0 && dy == 0 {
+				continue
+			}
+			nx, ny := x+dx, y+dy
+			if nx < 0 || ny < 0 || nx >= cb.Dx() || ny >= cb.Dy() {
+				continue
+			}
+			br, bg, bblue, _ := baseline.At(bb.Min.X+nx, bb.Min.Y+ny).RGBA()
+			cr, cg, cblue, _ := current.At(cb.Min.X+nx, cb.Min.Y+ny).RGBA()
+			if channelDelta(br, cr, bg, cg, bblue, cblue) > tolerance {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func channelDelta(r1, r2, g1, g2, b1, b2 uint32) int {
@@ -189,7 +225,7 @@ func Consider(store Store, cfg config.VisualConfig, key string, currentPNG []byt
 		out.Current = writeArtifact(artifactDir, key+"-current.png", currentPNG)
 		return out
 	}
-	diff, err := Compare(baseline, currentPNG, cfg.Tolerance)
+	diff, err := CompareWithOptions(baseline, currentPNG, cfg.Tolerance, cfg.IgnoreAntialiasing)
 	if err != nil {
 		out.Action, out.Error = "error", err.Error()
 		return out

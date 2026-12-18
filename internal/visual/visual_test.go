@@ -128,3 +128,22 @@ func TestConsiderSeedsThenCompares(t *testing.T) {
 		t.Fatalf("update action = %q", updated.Action)
 	}
 }
+
+func TestKeyForIncludesBrowser(t *testing.T) {
+	if KeyFor("/p", []int{100, 100}, "chromium") == KeyFor("/p", []int{100, 100}, "webkit") {
+		t.Fatal("browser must distinguish visual baselines")
+	}
+}
+
+func TestCompareIgnoresIsolatedAntialiasingPixel(t *testing.T) {
+	base := solid(10, 10, color.White)
+	current := solid(10, 10, color.White)
+	current.Set(5, 5, color.Black)
+	diff, err := CompareWithOptions(encode(t, base), encode(t, current), 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Changed != 0 {
+		t.Fatalf("isolated edge pixel should be ignored, got %d", diff.Changed)
+	}
+}
