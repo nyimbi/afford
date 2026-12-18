@@ -39,9 +39,10 @@ func (s RunStore) Resolve(id string) (string, error) {
 }
 
 type EventPage struct {
-	Data  []byte
-	Next  int64
-	Limit int
+	Data      []byte
+	Next      int64
+	Limit     int
+	Truncated bool
 }
 
 // ReadEvents returns complete JSONL lines from a byte offset. A partial final
@@ -101,7 +102,7 @@ func ReadEvents(runDir string, since int64, limit int) (EventPage, error) {
 		out.Write(line)
 		pos += int64(len(line))
 	}
-	return EventPage{Data: out.Bytes(), Next: pos, Limit: limit}, nil
+	return EventPage{Data: out.Bytes(), Next: pos, Limit: limit, Truncated: false}, nil
 }
 
 func RunFinished(runDir string) bool {

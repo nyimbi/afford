@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nyimbi/afford/internal/history"
+	"github.com/nyimbi/afford/internal/model"
 )
 
 type Config struct {
@@ -157,6 +159,9 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if len(entries) == 0 {
+		entries = s.artifactRuns()
+	}
 	limit := intParam(r.URL.Query().Get("limit"), 20)
 	if len(entries) > limit {
 		entries = entries[len(entries)-limit:]
@@ -169,6 +174,33 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		entries[i], entries[j] = entries[j], entries[i]
 	}
 	writeJSON(w, map[string]any{"runs": entries})
+}
+
+func (s *server) artifactRuns() []history.Entry {
+	var entries []history.Entry
+	for _, root := range []string{filepath.Join(s.cfg.Out, "runs"), filepath.Join(s.cfg.Out, "mcp", "runs")} {
+		dirs, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range dirs {
+			if !e.IsDir() || !runIDPattern.MatchString(e.Name()) {
+				continue
+			}
+			dir := filepath.Join(root, e.Name())
+			summary, err := RunSummary(dir)
+			if err != nil {
+				continue
+			}
+			var pages []model.Page
+			if payload, _, err := RunPayload(dir, 1); err == nil {
+				pages = payload.Pages
+			}
+			entries = append(entries, history.Build(summary, pages))
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].At.After(entries[j].At) })
+	return entries
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +261,9 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("X-Offset", strconv.FormatInt(page.Next, 10))
+	if page.Truncated {
+		w.Header().Set("X-Truncated", "1")
+	}
 	w.Write(page.Data)
 }
 
@@ -244,6 +279,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	since := int64Param(r.URL.Query().Get("since"), 0)
 	timeout := durationParam(r.URL.Query().Get("timeout"), 30*time.Second, 10*time.Minute)
+	idle := durationParam(r.URL.Query().Get("idle"), 0, 10*time.Minute)
 	pattern := r.URL.Query().Get("pattern")
 	var re *regexp.Regexp
 	if pattern != "" {
@@ -254,6 +290,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	deadline := time.Now().Add(timeout)
+	lastChange := time.Now()
 	var data []byte
 	var next int64
 	for {
@@ -278,6 +315,15 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, "[offset %d]\n", next)
 				return
 			}
+		}
+		if len(data) > 0 {
+			lastChange = time.Now()
+		}
+		if idle > 0 && time.Since(lastChange) >= idle {
+			w.Header().Set("X-Offset", strconv.FormatInt(next, 10))
+			fmt.Fprintf(w, "[idle %s]\n", idle)
+			fmt.Fprintf(w, "[offset %d]\n", next)
+			return
 		}
 		if RunFinished(dir) {
 			w.Header().Set("X-Offset", strconv.FormatInt(next, 10))
