@@ -451,6 +451,7 @@ type Summary struct {
 	Totals              map[Severity]int `json:"totals,omitempty"`
 	NotTested           []string         `json:"not_tested"`
 	VisualEnabled       bool             `json:"visual_enabled"`
+	ReadOnly            bool             `json:"read_only,omitempty"`
 	Baseline            *BaselineSummary `json:"baseline,omitempty"`
 	Unconfirmed         int              `json:"unconfirmed,omitempty"`
 	Confirmed           int              `json:"confirmed,omitempty"`

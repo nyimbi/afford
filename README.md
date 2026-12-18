@@ -16,6 +16,7 @@ afford validate --config afford.toml        # config, profile, URL, mutation gua
 afford doctor --config afford.toml          # browser, app and output checks
 afford run --config afford.toml
 afford run --profile ci-smoke --config afford.toml   # fast PR gate
+afford run --read-only --config afford.toml           # capture + crawl, no probing
 afford serve --out .afford                  # read-only HTTP view for agents
 ```
 

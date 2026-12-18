@@ -192,6 +192,8 @@ type RunConfig struct {
 	TimeoutSecs int    `toml:"timeout_secs"`
 	// FailOnIncomplete turns a partial run (budget or deadline) into exit 3.
 	FailOnIncomplete bool `toml:"fail_on_incomplete"`
+	// ReadOnly captures and crawls without probing controls or submitting forms.
+	ReadOnly bool `toml:"read_only"`
 	// WaitForURL and WaitTimeoutSecs poll the app before the browser starts.
 	WaitForURL      string `toml:"wait_for_url"`
 	WaitTimeoutSecs int    `toml:"wait_timeout_secs"`

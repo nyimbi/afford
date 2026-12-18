@@ -40,7 +40,7 @@ func cmdRun(args []string) int {
 	var (
 		allowDestructive, allowDelete, allowSideEffects, noSubmit, headful, embedImages, noPrompt bool
 		visualEnabled, updateBaseline, accept, noBaseline, failOnIncomplete, noScreenshot         bool
-		discover                                                                                  bool
+		discover, readOnlyRun                                                                     bool
 	)
 	var baselinePath, suppressPath string
 
@@ -79,6 +79,7 @@ func cmdRun(args []string) int {
 	fs.StringVar(&failOn, "fail-on", "critical", "blocker|critical|major|minor|info|never")
 	fs.BoolVar(&failOnIncomplete, "fail-on-incomplete", false, "exit 3 when the run is partial")
 	fs.BoolVar(&noScreenshot, "no-screenshot", false, "skip page screenshots")
+	fs.BoolVar(&readOnlyRun, "read-only", false, "capture and crawl without probing controls or forms")
 	fs.BoolVar(&printSummaryJSON, "print-summary-json", false, "print one machine-readable result object")
 	fs.StringVar(&format, "format", "text", "console summary format: text | json")
 	fs.StringVar(&consoleFormat, "console-format", "", "alias for --format")
@@ -177,6 +178,9 @@ func cmdRun(args []string) int {
 	}
 	if seen["no-screenshot"] {
 		cfg.Run.Screenshot = !noScreenshot
+	}
+	if seen["read-only"] {
+		cfg.Run.ReadOnly = readOnlyRun
 	}
 	if changedRoutesFile != "" {
 		cfg.Run.ChangedRoutesFile = changedRoutesFile

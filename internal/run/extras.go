@@ -206,6 +206,10 @@ func (r *Runner) rolePass() {
 	if len(r.cfg.Auth.Profiles) == 0 {
 		return
 	}
+	if r.cfg.Run.ReadOnly {
+		r.bump(r.notTested, "read-only: role pass not run", 1)
+		return
+	}
 	started := time.Now()
 	defer func() {
 		if r.debugOn() {

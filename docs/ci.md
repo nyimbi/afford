@@ -139,6 +139,33 @@ At the artifact root:
 - `.afford/latest` — symlink to the newest run directory where supported
 - `.afford/history.jsonl` — one line per run and its movement
 
+## Capture-only gate
+
+When interaction is not possible (production, no mutation grants, a very large
+app), `--read-only` keeps the crawl and every page-level check but skips control
+probes, input sweeps, form submission and the role pass:
+
+```sh
+afford run --config afford.toml --profile ci-smoke --read-only \
+  --no-prompt --fail-on critical --fail-on-incomplete --out artifacts/afford
+```
+
+It still reports HTTP errors, console and page errors, blank/error renders,
+overflow, leaked text, broken images, axe and keyboard findings, dead links
+reached by navigation, and screenshots. It reports zero controls/forms probed
+and records `read-only: controls not probed`.
+
+Measured on the canary fixture with a 12-page budget (`scripts/bench_readonly.sh`):
+
+| mode | wall | pages | controls | forms | findings |
+|---|---|---|---|---|---|
+| probe | 18.8s | 12 | 180 | 4 | 24 |
+| read-only | 3.0s | 12 | 0 | 0 | 8 |
+
+That is about 6x on this fixture; the remaining findings are the capture-level
+ones. The gap grows with controls per page, because each probe costs a fresh
+load.
+
 ## Agent observation after a run
 
 ```sh

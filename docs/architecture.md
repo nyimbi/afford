@@ -180,6 +180,15 @@ template. When a budget stops a URL, the reason is counted and appears in the
 report's not-tested list. A crawl that silently stops at 200 pages is a crawl
 nobody can interpret.
 
+## Read-only mode
+
+`[run] read_only` stops after capture and link discovery on each page: no
+control probes, no validation sweep, no form probes, and the role pass is
+skipped. It still runs the capture oracles, audits, screenshots, visual
+comparison, link following and gating. The summary records `read_only` and the
+coverage note `read-only: controls not probed`, so a fast report cannot be
+mistaken for a fully probed one.
+
 ## The DOM scan
 
 `discover.ScanJS` runs once per page as a single `page.Evaluate` and returns one

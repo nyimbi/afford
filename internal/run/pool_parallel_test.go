@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -109,5 +110,67 @@ func TestParallelProbesAreDeterministic(t *testing.T) {
 		if serialKeys[i] != parallelKeys[i] {
 			t.Fatalf("finding order/content differs: serial=%v parallel=%v", serialKeys, parallelKeys)
 		}
+	}
+}
+
+func TestReadOnlyRunSkipsProbesAndForms(t *testing.T) {
+	srv := probeFixture(t)
+	defer srv.Close()
+	cfg := config.Default()
+	cfg.Run.BaseURL = srv.URL
+	cfg.Run.Out = t.TempDir()
+	cfg.Run.Depth = "smoke"
+	cfg.Run.ReadOnly = true
+	cfg.Run.Confirm = false
+	cfg.Run.Reveal = 0
+	cfg.Run.ScrollSteps = 0
+	cfg.Run.ScrollCapture = false
+	cfg.Run.StabilityCheck = false
+	cfg.Run.Screenshot = false
+	cfg.Run.A11y = false
+	cfg.Run.Keyboard = false
+	cfg.Run.CheckLinks = false
+	cfg.Run.TimeoutSecs = 60
+	cfg.Limits.MaxPages = 1
+	cfg.Limits.MaxDepth = 1
+	cfg.Limits.Concurrency = 1
+	cfg.Limits.SettleMS = 300
+	cfg.Limits.QuietMS = 50
+	cfg.Limits.NetworkIdleMS = 0
+	cfg.Baseline.Disabled = true
+	cfg.Popups.Mode = "off"
+
+	host, err := browser.New(cfg)
+	if err != nil {
+		t.Skipf("playwright unavailable: %v", err)
+	}
+	defer host.Close()
+	st, err := store.Open(filepath.Join(t.TempDir(), "run.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	runner := New(cfg, st, "readonly", t.TempDir(), context.Background())
+	summary, err := runner.Run(host, auth.Result{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.PagesVisited == 0 {
+		t.Fatal("read-only run visited no page")
+	}
+	if summary.ControlsProbed != 0 || summary.FormsProbed != 0 || summary.PayloadsSent != 0 {
+		t.Fatalf("read-only run probed something: %+v", summary)
+	}
+	if !summary.ReadOnly {
+		t.Fatal("summary does not record read-only mode")
+	}
+	found := false
+	for _, note := range summary.NotTested {
+		if strings.Contains(note, "read-only: controls not probed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("read-only note missing: %v", summary.NotTested)
 	}
 }

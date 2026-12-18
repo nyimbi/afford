@@ -88,7 +88,8 @@ func (r *Runner) summary() model.Summary {
 		FormsTotal: r.stats.formsTotal, FormsProbed: r.stats.formsProbed,
 		InputsSwept: r.stats.inputsSwept, PayloadsSent: r.stats.payloadsSent,
 		Counts: counts, Totals: totals, NotTested: notTested, VisualEnabled: r.cfg.Visual.Enabled,
-		Partial: partial, PartialReason: reason, Incomplete: partial, DeadlineReached: deadline,
+		ReadOnly: r.cfg.Run.ReadOnly,
+		Partial:  partial, PartialReason: reason, Incomplete: partial, DeadlineReached: deadline,
 		AuthRefreshes: authRefresh, AuthRefreshFailures: authFail, PhaseMS: phase,
 		AuditMS: r.auditMS, Confirmed: confirmed, AxeVersion: audit.AxeVersion,
 	}

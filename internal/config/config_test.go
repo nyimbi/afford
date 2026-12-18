@@ -147,3 +147,23 @@ func TestAllowsHostIsOnePolicy(t *testing.T) {
 		t.Fatal("allow_any_host must lift the host gate")
 	}
 }
+
+func TestReadOnlyRoundTrip(t *testing.T) {
+	cfg := Default()
+	if cfg.Run.ReadOnly {
+		t.Fatal("read_only must default to false")
+	}
+	cfg.Run.ReadOnly = true
+	dir := t.TempDir()
+	path := dir + "/afford.toml"
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Run.ReadOnly {
+		t.Fatal("read_only did not survive a save/load round trip")
+	}
+}

@@ -123,6 +123,7 @@ concurrency = 3
 | `browser` | `chromium` | `chromium`, `firefox` or `webkit`. |
 | `timeout_secs` | `900` | Wall clock budget for the whole run. `0` disables it. |
 | `fail_on_incomplete` | `false` | Exit 3 when budgets or the deadline leave work untested. |
+| `read_only` | `false` | Capture and crawl without probing controls, sweeping inputs, submitting forms or running the role pass. Page-level findings, links, screenshots and visual comparison still run. |
 | `wait_for_url` | `""` | URL polled before the browser starts; empty means `base_url`. |
 | `wait_timeout_secs` | `0` | How long to wait for the app. `0` disables the wait. |
 | `wait_interval_ms` | `1000` | Poll interval for the wait. |
@@ -417,6 +418,7 @@ Frequently used flags:
 | `--fail-on LEVEL` | Exit 1 at or above this severity. Default `critical`. `never` always exits 0. |
 | `--fail-on-incomplete` | Exit 3 when the run is partial. |
 | `--no-screenshot` | Skip screenshots. |
+| `--read-only` | Capture and crawl without probing controls or forms. |
 | `--format text\|json`, `--print-summary-json` | Machine-readable stdout result. |
 | `--github-annotations` | Write `github-annotations.txt` for GitHub Actions. |
 | `--debug-timings` | Print phase timings to stderr. |

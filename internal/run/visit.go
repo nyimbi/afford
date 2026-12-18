@@ -191,6 +191,10 @@ func (r *Runner) visit(bctx playwright.BrowserContext, item Item) []found {
 		}
 	}
 
+	if r.cfg.Run.ReadOnly {
+		r.bump(r.notTested, "read-only: controls not probed", 1)
+		return discovered
+	}
 	r.probeControls(bctx, page, collector, url, item.Depth, scanResult, &discovered)
 	r.sweep(page, collector, url, scanResult.Controls)
 	r.probeForms(page, collector, url, scanResult)
