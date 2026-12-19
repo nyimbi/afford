@@ -43,7 +43,7 @@ The central lesson is not "share a browser". It is:
 | L10 | Test safety as behavior | Tests: bad token, traversal, non-PNG, event offsets, wait reasons | P0 | implemented |
 | L11 | Transports are choices with different risk | Unix/localhost default; LAN/tailscale only explicit and warned | P1 | implemented: loopback TCP, Unix socket, explicit --listen with warning |
 | L12 | Agent can own only tabs it opened | Any live-browser mode must enforce tab ownership | P1 | implemented: afford closes only pages it opened |
-| L13 | Real, signed-in browser can replace credential plumbing | Optional CDP attach mode for staging, read-only first | P2 | implemented (read-only; live smoke needs a Chrome endpoint) |
+| L13 | Real, signed-in browser can replace credential plumbing | Optional CDP attach mode for staging, read-only first | P2 | implemented and exercised against a real CDP endpoint by `TestAttachedContextAndBrowserSurviveRun` |
 | L14 | Bounded buffers with truncation disclosure | Event reads are bounded; add explicit truncation marker later | P1 | implemented: stale offsets disclose truncation |
 | L15 | Server status and run listing | `status`, `runs`, `runs/<id>` | P0 | implemented |
 | L16 | Human-readable wait and session status | Wait reasons; run summary; timestamps/offsets | P0 | implemented |
@@ -165,6 +165,7 @@ Required tests already in place or to add:
 - wait: events, matched, finished, timeout, client cancel;
 - activity redacts token;
 - agent card exists and contains run id / read-only text / serve command;
+- CDP attach: the user's page, context and browser are still usable after the run;
 - loopback validation and `--allow-remote`;
 - canary/default tier remain green.
 
