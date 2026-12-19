@@ -110,6 +110,13 @@ comparison and every gate. Measured on the same fixture: 18.8s full probe vs
 3.0s read-only, 12 pages each, with all remaining findings being page-level.
 That is roughly 6x; it is not a blanket 100x, because a probe costs a fresh load.
 
+Attached browser mode reuses a signed-in Chrome over CDP:
+`afford run --attach-cdp http://127.0.0.1:9222 --read-only`. It requires a
+loopback endpoint, `auth.mode = "none"`, read-only mode, and no viewports or role
+profiles. afford opens its own pages in the existing context, closes only those,
+and never closes your context or browser. No credentials or storage state are
+used.
+
 For large apps: `--changed-routes-file` limits a scan to listed routes,
 `--shard-index/--shard-total` splits URLs deterministically, `afford merge`
 combines the reports, and `afford resume --run` continues from a checkpoint.
@@ -271,10 +278,13 @@ afford serve --out .afford
 ```
 
 The printed URL is the guide. It offers `status`, `runs`, `runs/<id>`,
-`events?since=<offset>`, `wait?since=<offset>&timeout=60`, screenshots and
-`activity`. The server is read-only, binds loopback by default, and requires
-`--allow-remote` for a network address. `--socket PATH` serves on a mode-0600
-Unix socket instead.
+`events?since=<offset>&limit=N`, `wait?since=<offset>&timeout=60&pattern=...`,
+screenshots confined to the run directory, and `activity`. Event offsets are
+bytes in `run.jsonl`; `X-Offset` is the next value and a stale offset is
+disclosed with `X-Truncated: 1`. `wait` returns `[events]`, `[matched: ...]`,
+`[finished]`, `[idle ...]` or `[timeout ...]` plus a final offset. The server is
+read-only, binds loopback by default, and requires `--allow-remote` for a
+network address. `--socket PATH` serves on a mode-0600 Unix socket instead.
 
 ## MCP: let an agent check one page
 

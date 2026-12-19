@@ -14,7 +14,17 @@ afford is a Go CLI and MCP server (`github.com/nyimbi/afford`, Go 1.27.4+, stdli
 - `afford run --config afford.toml`
 - `afford run --profile ci-smoke --config afford.toml`
 - `afford run --read-only --config afford.toml`
+- `afford run --attach-cdp http://127.0.0.1:9222 --read-only`
 - `afford serve --out .afford`
+- `afford resume --run DIR` / `afford merge --runs a,b`
+
+## Modes and speed
+
+- Profiles: `thorough` (default), `ci-standard`, `ci-smoke`; explicit flags win.
+- `--read-only` keeps crawl, capture, links, screenshots, visual and gates, and skips control probes, input sweeps, form submission and the role pass.
+- `--attach-cdp` reuses a running Chrome over CDP. It is loopback-only, read-only, `auth.mode = "none"`, no viewports or role profiles. afford closes only pages it opened; the attached context and browser stay open.
+- Probe planning deduplicates repeated equivalent links by HTTP verification. Measured on the canary fixture at a 12-page budget: 180 -> 40 action probes, full canary still 29/29.
+- Measured read-only capture: 18.8s full probe vs 3.0s read-only for 12 pages (~6x, not a blanket 100x).
 
 ## Docs
 
@@ -50,6 +60,10 @@ Each run writes under `.afford/runs/<run-id>/`: `report.html`, `report.json`, `s
 - `2` usage or configuration error
 - `3` run could not complete: browser, credentials, zero pages captured, deadline, or incomplete when requested
 
+## Agent observation
+
+`afford serve` exposes a tokenized, read-only HTTP guide over run artifacts: `status`, `runs`, `runs/<id>`, `summary`, `events?since=<byte offset>&limit=N`, `wait?since=&timeout=&pattern=`, screenshots confined to the run directory, and `activity`. `X-Offset` is the next event offset; a stale offset is disclosed with `X-Truncated: 1`. `wait` returns `[events]`, `[matched: ...]`, `[finished]`, `[idle ...]` or `[timeout ...]`. The server binds loopback by default (`--allow-remote` for anything else) or a mode-0600 Unix socket with `--socket`.
+
 ## Invariants
 
 - Every finding code is declared once in `internal/model`; only oracles produce findings; severity/title/rationale come from the catalogue.
@@ -61,6 +75,7 @@ Each run writes under `.afford/runs/<run-id>/`: `report.html`, `report.json`, `s
 - Credentials never enter argv, reports or run logs; password fields are masked in every screenshot.
 - Artifacts are written before the exit code is decided, including partial and timeout runs.
 - A zero-page or auth-walled crawl is never a clean pass.
+- Attached-browser mode never closes the user's context or browser, and never mutates the app.
 
 ## CI
 
