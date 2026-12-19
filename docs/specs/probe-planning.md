@@ -111,5 +111,16 @@ The check budget is `[limits] max_link_checks`.
   for suspect findings. Re-probing every equivalence class would spend the
   budget the planning just saved.
 
-AB check before/after planning on the same 12-page canary run produced the same
-24 findings, so no finding was lost at that budget.
+AB evidence on the full canary crawl (accepted baselines, same fixture):
+
+| run | entries | wall |
+|---|---|---|
+| dedupe (default) | 58 | 186s |
+| `--no-dedupe-links` | 57 | 275s |
+
+The only entry unique to either side was `E_NEW_TAB` for "Open the dead page in
+a new tab", and it was present in the **dedupe** run. Three repeated one-page runs
+per mode then produced identical 10-entry baselines with two `E_NEW_TAB` entries
+every time. The count difference is the documented bounded miss of polling-based
+popup capture, not a finding lost to planning. At a 12-page budget the two modes
+also produced identical 24-finding sets.
