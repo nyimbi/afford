@@ -147,7 +147,7 @@ func (c *Checker) check(ctx context.Context, rawURL string, opts Options) (Resul
 	if err != nil {
 		return Result{}, fmt.Errorf("open browser context: %w", err)
 	}
-	defer func() { _ = bctx.Close() }()
+	defer func() { _ = c.host.CloseContext(bctx) }()
 	page, collector, err := browser.NewProbePage(bctx, cfg)
 	if err != nil {
 		return Result{}, fmt.Errorf("open page: %w", err)

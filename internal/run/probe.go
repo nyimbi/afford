@@ -222,7 +222,7 @@ func (r *Runner) probeControlsParallel(url string, depth int, pre model.ScanResu
 					results[i] = controlResult{el: el, err: err}
 					return
 				}
-				defer func() { _ = ctx.Close() }()
+				defer func() { _ = r.host.CloseContext(ctx) }()
 				probePage, collector, err := browser.NewProbePage(ctx, r.cfg)
 				if err != nil {
 					results[i] = controlResult{el: el, err: err}

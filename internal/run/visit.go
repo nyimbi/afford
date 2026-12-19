@@ -385,13 +385,13 @@ func (r *Runner) closeContexts() {
 	close(r.contexts)
 	for wc := range r.contexts {
 		if wc.ctx != nil {
-			_ = wc.ctx.Close()
+			_ = r.host.CloseContext(wc.ctx)
 		}
 	}
 	r.ownedMu.Lock()
 	for _, ctx := range r.owned {
 		if ctx != nil {
-			_ = ctx.Close()
+			_ = r.host.CloseContext(ctx)
 		}
 	}
 	r.owned = nil
@@ -402,6 +402,9 @@ func (r *Runner) closeContexts() {
 // replaceContext closes a context whose session generation is stale and opens
 // a replacement from the refreshed session.
 func (r *Runner) replaceContext(old workerContext) (workerContext, error) {
+	if r.host.Attached() {
+		return old, nil
+	}
 	if old.ctx != nil {
 		_ = old.ctx.Close()
 	}

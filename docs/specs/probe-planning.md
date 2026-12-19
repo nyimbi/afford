@@ -96,3 +96,20 @@ The check budget is `[limits] max_link_checks`.
   still catches it, and a raw-HTML heuristic would be noisy.
 - Required the plan to be decided before dispatch so serial and parallel modes
   cannot diverge.
+
+## 6. Disposition of the remaining items
+
+- **Form dedupe:** not done. A form is the mutation path; its success can depend
+  on per-page state that an HTTP check cannot verify, so equivalence cannot be
+  proven without replaying the submission. Forms stay bounded by
+  `[limits] max_forms_per_page` and planned per instance.
+- **Soft-404 inside the HTTP pre-check:** not done. The first clicked instance
+  still detects a soft 404; a raw-HTML heuristic on the pre-check would be noisy.
+  A repeated target that returns 200 is skipped, but its first instance keeps
+  the finding.
+- **Representative re-probe:** covered by the existing confirm-on-reprobe layer
+  for suspect findings. Re-probing every equivalence class would spend the
+  budget the planning just saved.
+
+AB check before/after planning on the same 12-page canary run produced the same
+24 findings, so no finding was lost at that budget.

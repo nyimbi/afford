@@ -41,10 +41,10 @@ The central lesson is not "share a browser". It is:
 | L8 | Activity feed shows what the agent did | In-memory activity endpoint; token redacted | P1 | implemented |
 | L9 | Single binary, no daemon | `afford serve` is a subcommand; session state is the artifact tree | P0 | implemented |
 | L10 | Test safety as behavior | Tests: bad token, traversal, non-PNG, event offsets, wait reasons | P0 | implemented |
-| L11 | Transports are choices with different risk | Unix/localhost default; LAN/tailscale only explicit and warned | P1 | partial: loopback/tcp implemented |
-| L12 | Agent can own only tabs it opened | Any live-browser mode must enforce tab ownership | P1 | spec only |
-| L13 | Real, signed-in browser can replace credential plumbing | Optional CDP attach mode for staging, read-only first | P2 | spec only |
-| L14 | Bounded buffers with truncation disclosure | Event reads are bounded; add explicit truncation marker later | P1 | partial |
+| L11 | Transports are choices with different risk | Unix/localhost default; LAN/tailscale only explicit and warned | P1 | implemented: loopback TCP, Unix socket, explicit --listen with warning |
+| L12 | Agent can own only tabs it opened | Any live-browser mode must enforce tab ownership | P1 | implemented: afford closes only pages it opened |
+| L13 | Real, signed-in browser can replace credential plumbing | Optional CDP attach mode for staging, read-only first | P2 | implemented (read-only; live smoke needs a Chrome endpoint) |
+| L14 | Bounded buffers with truncation disclosure | Event reads are bounded; add explicit truncation marker later | P1 | implemented: stale offsets disclose truncation |
 | L15 | Server status and run listing | `status`, `runs`, `runs/<id>` | P0 | implemented |
 | L16 | Human-readable wait and session status | Wait reasons; run summary; timestamps/offsets | P0 | implemented |
 | L17 | Platform/browser-specific behavior must be stated | Separate Chrome/Safari capability matrix if live attach lands | P2 | spec only |
@@ -205,8 +205,9 @@ Non-threats: multi-tenant isolation, public internet hardening, DDoS defense.
   activity, token/lockout, loopback-only.
 - Phase 2: Unix-socket transport, truncation disclosure, optional `idle` wait.
 - Phase 3: live Chrome CDP attach, read-only, tab ownership; separate spec.
-- Phase 4: explicit write-token and run-trigger API only if MCP's job model
-  proves insufficient.
+- Phase 4 (closed by decision): MCP already exposes `start_crawl`, `get_job`
+  and `cancel_job`, so an HTTP write token would duplicate a surface that is
+  already tested and safety-gated. No write API is added to `afford serve`.
 
 ## 8. Spec reviews
 

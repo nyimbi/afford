@@ -130,7 +130,7 @@ func (r *Runner) captureAt(u string, vp []int) {
 		r.bump(r.notTested, "viewport pass: could not open context", 1)
 		return
 	}
-	defer func() { _ = bctx.Close() }()
+	defer func() { _ = r.host.CloseContext(bctx) }()
 	page, _, err := browser.NewProbePage(bctx, r.cfg)
 	if err != nil {
 		r.bump(r.notTested, "viewport pass: could not open page", 1)
@@ -272,7 +272,7 @@ func (r *Runner) loadAs(u string, session auth.Result) (bool, []string) {
 	if err != nil {
 		return false, nil
 	}
-	defer func() { _ = bctx.Close() }()
+	defer func() { _ = r.host.CloseContext(bctx) }()
 	page, _, err := browser.NewProbePage(bctx, r.cfg)
 	if err != nil {
 		return false, nil

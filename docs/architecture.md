@@ -180,6 +180,17 @@ template. When a budget stops a URL, the reason is counted and appears in the
 report's not-tested list. A crawl that silently stops at 200 pages is a crawl
 nobody can interpret.
 
+## Attached browser mode
+
+With `[run] attach_cdp`, `browser.New` connects to an existing Chrome over the
+DevTools protocol instead of launching one. The host reuses the browser's first
+context for every visit, never closes that context or the browser, and closes
+only the pages afford opened. The mode is read-only: control probes, input
+sweeps, form submission and the role pass are skipped, and viewports or role
+profiles are refused at validation because they need separate contexts and would
+lose the session. Credentials and storage state play no part; the browser's own
+session is the session.
+
 ## Probe planning
 
 Before a page's controls are dispatched, `planControls` claims each in-scope

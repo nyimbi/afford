@@ -1,0 +1,111 @@
+# afford
+
+> Automated verification for a running web app: crawl it, exercise every affordance, and report what breaks with reproducible evidence.
+
+afford is a Go CLI and MCP server (`github.com/nyimbi/afford`, Go 1.27.4+, stdlib plus Playwright-Go, no cgo). It drives a real browser against a running app, captures page-level defects, probes controls and forms from fresh loads, and writes HTML/JSON/JUnit/SARIF/Markdown reports with an exit code CI can gate on.
+
+## Quick start
+
+- `go install github.com/nyimbi/afford/cmd/afford@latest`
+- `afford install` (fetch Playwright browsers once)
+- `afford init --base-url http://localhost:3000`
+- `afford validate --config afford.toml`
+- `afford doctor --config afford.toml`
+- `afford run --config afford.toml`
+- `afford run --profile ci-smoke --config afford.toml`
+- `afford run --read-only --config afford.toml`
+- `afford serve --out .afford`
+
+## Docs
+
+- [README](README.md): overview, profiles, artifacts, CI, development.
+- [User guide](docs/user-guide.md): every TOML key and CLI flag.
+- [CI guide](docs/ci.md): PR vs nightly gates, GitHub Actions recipe, exit codes, sharding.
+- [Architecture](docs/architecture.md): components, crawl lifecycle, oracles, planning, observation server.
+- [MCP](docs/mcp.md): agent tools and their safety posture.
+- [Contributing](docs/contributing.md): invariants and how to add a check.
+- [Design](DESIGN.md): decisions and rejected alternatives.
+
+## Commands
+
+- `afford run` - crawl, capture and probe an app.
+- `afford mcp` - MCP server over stdio (nine tools, lazy browser).
+- `afford serve` - read-only HTTP view of run artifacts.
+- `afford validate` - check config, profile and URL before a run.
+- `afford doctor` - browser, app and output checks.
+- `afford history` - recent runs and their deltas.
+- `afford checks` - print the finding catalogue.
+- `afford resume --run DIR` - continue from a checkpoint.
+- `afford merge --runs a,b` - combine sharded reports.
+- `afford init`, `afford install`, `afford version`.
+
+## Artifacts
+
+Each run writes under `.afford/runs/<run-id>/`: `report.html`, `report.json`, `summary.json`, `summary.md`, `junit.xml`, `results.sarif`, `run.jsonl`, `agent.md`, `run.toml`, `checkpoint.json`, and `screenshots/`. The artifact root has `latest.json` (and `latest` where symlinks work) plus `history.jsonl`.
+
+## Exit codes
+
+- `0` no findings at or above `--fail-on`
+- `1` findings at or above `--fail-on` (artifacts still written)
+- `2` usage or configuration error
+- `3` run could not complete: browser, credentials, zero pages captured, deadline, or incomplete when requested
+
+## Invariants
+
+- Every finding code is declared once in `internal/model`; only oracles produce findings; severity/title/rationale come from the catalogue.
+- `internal/pass` is the one page capture/control path shared by `internal/run` (crawler) and `internal/check` (MCP single page).
+- Probes drive the browser and never decide severity; oracles decide from an observation and never open a browser.
+- A no-op is re-probed before it is called a defect; unconfirmed findings are reported but never gate.
+- Mutation is classed and granted: `submit_forms`, `allow_delete`, `allow_side_effects`, umbrella `allow_destructive`. Destructive vocabulary matches whole words.
+- MCP never prompts and never widens the CLI's safety posture or host allowlist.
+- Credentials never enter argv, reports or run logs; password fields are masked in every screenshot.
+- Artifacts are written before the exit code is decided, including partial and timeout runs.
+- A zero-page or auth-walled crawl is never a clean pass.
+
+## CI
+
+```sh
+afford run --config afford.toml --profile ci-smoke --no-prompt \
+  --wait-timeout 120 --fail-on critical --fail-on-incomplete \
+  --out artifacts/afford --print-summary-json
+```
+
+- Default gate: `make vet && make test && make mcp-smoke && make canary-smoke`
+- Nightly/release: `make canary` (full fixture, `llocal-ci --tier e2e`)
+- Every gate in `ci.toml` declares a `falsify` mutation; `require_falsification` refuses unproven gates.
+
+## Packages
+
+- `cmd/afford` - CLI entry point.
+- `internal/model` - domain types and the finding catalogue.
+- `internal/config` - TOML, defaults, profiles, validation, policy.
+- `internal/discover` - URL normalization, templates, scope, DOM scan.
+- `internal/payloads` - field classification and payload batteries.
+- `internal/browser` - Playwright host, contexts, collector, settling.
+- `internal/auth` - credential resolution, login modes, storage state.
+- `internal/probe` - one action or form, returns an observation.
+- `internal/oracles` - observation to findings.
+- `internal/pass` - shared page capture/control pipeline.
+- `internal/plan` - link equivalence keys and claim state.
+- `internal/audit` - live-page text, image, rejection, axe and keyboard audits.
+- `internal/check` - single-page checker for MCP.
+- `internal/run` - crawl queue, probing, extra passes, summary.
+- `internal/store` - append-only JSONL log and in-memory view.
+- `internal/gate` - confirm, policy, suppression and baseline layers.
+- `internal/report` - HTML, JSON, JUnit, Markdown and agent card writers.
+- `internal/sarif`, `internal/history`, `internal/routes`, `internal/fixtures`, `internal/uploads`, `internal/visual`, `internal/sanitize`.
+- `internal/observe` - read-only HTTP observation server.
+- `internal/mcpserver` - MCP tools and background crawl jobs.
+- `sources` - embedded axe-core (MPL-2.0) and provenance.
+- `fixtures/canary` - planted-defect app with `GROUND_TRUTH.md`.
+
+## Develop
+
+- `make build`, `make test`, `make vet`, `make fmt`
+- `make canary-smoke` (fast PR gate), `make canary` (full)
+- `make mcp-smoke`
+- `make ci` (`llocal-ci --tier default`)
+
+## License
+
+MIT. Bundled axe-core is MPL-2.0; provenance is in `sources/INDEX.md`.

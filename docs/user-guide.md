@@ -124,6 +124,7 @@ concurrency = 3
 | `timeout_secs` | `900` | Wall clock budget for the whole run. `0` disables it. |
 | `fail_on_incomplete` | `false` | Exit 3 when budgets or the deadline leave work untested. |
 | `read_only` | `false` | Capture and crawl without probing controls, sweeping inputs, submitting forms or running the role pass. Page-level findings, links, screenshots and visual comparison still run. |
+| `attach_cdp` | `""` | Reuse a running Chrome over the DevTools protocol, e.g. `http://127.0.0.1:9222`. Requires `read_only = true`, `auth.mode = "none"`, a loopback endpoint, and no viewports or role profiles. afford opens and closes only its own pages; the browser and its context stay open. |
 | `wait_for_url` | `""` | URL polled before the browser starts; empty means `base_url`. |
 | `wait_timeout_secs` | `0` | How long to wait for the app. `0` disables the wait. |
 | `wait_interval_ms` | `1000` | Poll interval for the wait. |
@@ -421,6 +422,7 @@ Frequently used flags:
 | `--no-screenshot` | Skip screenshots. |
 | `--read-only` | Capture and crawl without probing controls or forms. |
 | `--no-dedupe-links` | Probe every link instance instead of verifying repeats over HTTP. |
+| `--attach-cdp URL` | Attach read-only to a running loopback Chrome DevTools endpoint. |
 | `--format text\|json`, `--print-summary-json` | Machine-readable stdout result. |
 | `--github-annotations` | Write `github-annotations.txt` for GitHub Actions. |
 | `--debug-timings` | Print phase timings to stderr. |

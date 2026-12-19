@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -194,6 +195,9 @@ type RunConfig struct {
 	FailOnIncomplete bool `toml:"fail_on_incomplete"`
 	// ReadOnly captures and crawls without probing controls or submitting forms.
 	ReadOnly bool `toml:"read_only"`
+	// AttachCDP reuses a running Chrome over the DevTools protocol instead of
+	// launching a browser. It is read-only and loopback-only.
+	AttachCDP string `toml:"attach_cdp"`
 	// WaitForURL and WaitTimeoutSecs poll the app before the browser starts.
 	WaitForURL      string `toml:"wait_for_url"`
 	WaitTimeoutSecs int    `toml:"wait_timeout_secs"`
@@ -409,6 +413,15 @@ func Default() Config {
 	}
 }
 
+func isLoopbackHost(host string) bool {
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // ApplyProfile applies a named preset. Explicit CLI flags are applied after
 // this so they still win.
 func (c *Config) ApplyProfile(profile string) error {
@@ -526,6 +539,26 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.Mode == "script" && strings.TrimSpace(c.Auth.Script) == "" {
 		problems = append(problems, "auth.script is required when auth.mode = \"script\"")
+	}
+	if c.Run.AttachCDP != "" {
+		u, err := url.Parse(c.Run.AttachCDP)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			problems = append(problems, "run.attach_cdp must be an absolute http(s) URL")
+		} else if !isLoopbackHost(u.Hostname()) {
+			problems = append(problems, "run.attach_cdp must point at a loopback host")
+		}
+		if !c.Run.ReadOnly {
+			problems = append(problems, "run.attach_cdp requires run.read_only = true")
+		}
+		if c.Auth.Mode != "none" {
+			problems = append(problems, "run.attach_cdp requires auth.mode = none")
+		}
+		if len(c.Run.Viewports) > 0 {
+			problems = append(problems, "run.attach_cdp does not support run.viewports")
+		}
+		if len(c.Auth.Profiles) > 0 {
+			problems = append(problems, "run.attach_cdp does not support auth.profiles")
+		}
 	}
 	if c.Run.WaitTimeoutSecs < 0 {
 		problems = append(problems, "run.wait_timeout_secs must be >= 0")

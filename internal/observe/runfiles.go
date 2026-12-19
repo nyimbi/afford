@@ -68,7 +68,10 @@ func ReadEvents(runDir string, since int64, limit int) (EventPage, error) {
 	if since < 0 {
 		since = 0
 	}
-	if since > size {
+	truncated := since > size
+	if truncated {
+		// The caller's offset predates the file we have (a rotated or
+		// replaced log). Say so instead of silently returning nothing.
 		since = size
 	}
 	start := since
@@ -102,7 +105,7 @@ func ReadEvents(runDir string, since int64, limit int) (EventPage, error) {
 		out.Write(line)
 		pos += int64(len(line))
 	}
-	return EventPage{Data: out.Bytes(), Next: pos, Limit: limit, Truncated: false}, nil
+	return EventPage{Data: out.Bytes(), Next: pos, Limit: limit, Truncated: truncated}, nil
 }
 
 func RunFinished(runDir string) bool {

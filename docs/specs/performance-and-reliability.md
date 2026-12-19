@@ -93,3 +93,9 @@ Record, in docs and the final report:
 - Explicitly kept role pass off in read-only, because role login mutates session
   state and is not observation-only.
 - Added measurement of findings, not just time, so the faster mode is comparable.
+
+## 6. Implementation note
+
+Read-only mode is implemented (`[run] read_only`, `--read-only`). Measured on
+the canary fixture at a 12-page budget: 18.8s full probe vs 3.0s read-only,
+with the same 12 pages and only page-level findings remaining.

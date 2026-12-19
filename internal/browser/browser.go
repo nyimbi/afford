@@ -24,6 +24,22 @@ type Host struct {
 	cfg     config.Config
 	pw      *playwright.Playwright
 	Browser playwright.Browser
+	// attached means the browser belongs to the user (CDP attach), not to
+	// afford: contexts and the browser are never closed by us.
+	attached    bool
+	attachedCtx playwright.BrowserContext
+}
+
+// Attached reports whether this host connected to an existing browser.
+func (h *Host) Attached() bool { return h.attached }
+
+// CloseContext closes a context afford created, and leaves an attached
+// browser's context alone.
+func (h *Host) CloseContext(ctx playwright.BrowserContext) error {
+	if h.attached || ctx == nil {
+		return nil
+	}
+	return ctx.Close()
 }
 
 func New(cfg config.Config) (*Host, error) {
@@ -43,6 +59,19 @@ func New(cfg config.Config) (*Host, error) {
 		_ = pw.Stop()
 		return nil, fmt.Errorf("unsupported browser %q (chromium, firefox or webkit)", cfg.Run.Browser)
 	}
+	if cfg.Run.AttachCDP != "" {
+		conn, err := pw.Chromium.ConnectOverCDP(cfg.Run.AttachCDP)
+		if err != nil {
+			_ = pw.Stop()
+			return nil, fmt.Errorf("attach to %s: %w (is Chrome running with remote debugging?)", cfg.Run.AttachCDP, err)
+		}
+		contexts := conn.Contexts()
+		if len(contexts) == 0 {
+			_ = pw.Stop()
+			return nil, fmt.Errorf("attach to %s: the browser has no context to reuse", cfg.Run.AttachCDP)
+		}
+		return &Host{cfg: cfg, pw: pw, Browser: conn, attached: true, attachedCtx: contexts[0]}, nil
+	}
 	browser, err := browserType.Launch(playwright.BrowserTypeLaunchOptions{
 		Headless: playwright.Bool(headless),
 	})
@@ -54,6 +83,14 @@ func New(cfg config.Config) (*Host, error) {
 }
 
 func (h *Host) Close() {
+	if h.attached {
+		// The browser and its context belong to the person using it. Stop the
+		// driver and leave both open.
+		if h.pw != nil {
+			_ = h.pw.Stop()
+		}
+		return
+	}
 	if h.Browser != nil {
 		_ = h.Browser.Close()
 	}
@@ -68,6 +105,9 @@ func (h *Host) NewContext(statePath string, creds *playwright.HttpCredentials, h
 
 // NewSizedContext is NewContext at an explicit viewport.
 func (h *Host) NewSizedContext(statePath string, creds *playwright.HttpCredentials, headers map[string]string, width, height int) (playwright.BrowserContext, error) {
+	if h.attached {
+		return h.attachedCtx, nil
+	}
 	ignoreHTTPS := true
 	if h.cfg.Run.IgnoreHTTPSErrors != nil {
 		ignoreHTTPS = *h.cfg.Run.IgnoreHTTPSErrors

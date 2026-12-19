@@ -167,3 +167,29 @@ func TestReadOnlyRoundTrip(t *testing.T) {
 		t.Fatal("read_only did not survive a save/load round trip")
 	}
 }
+
+func TestAttachCDPValidation(t *testing.T) {
+	ok := Default()
+	ok.Run.BaseURL = "http://app.test"
+	ok.Run.AttachCDP = "http://127.0.0.1:9222"
+	ok.Run.ReadOnly = true
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid attach refused: %v", err)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"no read_only": func(c *Config) { c.Run.ReadOnly = false },
+		"form auth":    func(c *Config) { c.Auth.Mode = "form" },
+		"non-loopback": func(c *Config) { c.Run.AttachCDP = "http://192.0.2.1:9222" },
+		"viewports":    func(c *Config) { c.Run.Viewports = [][]int{{390, 800}} },
+		"profiles":     func(c *Config) { c.Auth.Profiles = []Profile{{Name: "viewer"}} },
+	} {
+		cfg := Default()
+		cfg.Run.BaseURL = "http://app.test"
+		cfg.Run.AttachCDP = "http://127.0.0.1:9222"
+		cfg.Run.ReadOnly = true
+		mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: attach config was accepted", name)
+		}
+	}
+}

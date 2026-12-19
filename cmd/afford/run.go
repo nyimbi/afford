@@ -30,7 +30,7 @@ func cmdRun(args []string) int {
 
 	var (
 		baseURL, configPath, out, profile, depth, authMode, loginURL, storageState, username string
-		failOn, format, waitForURL, changedRoutesFile, consoleFormat                         string
+		failOn, format, waitForURL, changedRoutesFile, consoleFormat, attachCDP              string
 		quiet, printSummaryJSON, githubAnnotations, debugTimings                             bool
 	)
 	var (
@@ -81,6 +81,7 @@ func cmdRun(args []string) int {
 	fs.BoolVar(&noScreenshot, "no-screenshot", false, "skip page screenshots")
 	fs.BoolVar(&readOnlyRun, "read-only", false, "capture and crawl without probing controls or forms")
 	fs.BoolVar(&noDedupeLinks, "no-dedupe-links", false, "probe every link instance instead of verifying repeats over HTTP")
+	fs.StringVar(&attachCDP, "attach-cdp", "", "attach to a running Chrome DevTools endpoint (implies --read-only)")
 	fs.BoolVar(&printSummaryJSON, "print-summary-json", false, "print one machine-readable result object")
 	fs.StringVar(&format, "format", "text", "console summary format: text | json")
 	fs.StringVar(&consoleFormat, "console-format", "", "alias for --format")
@@ -179,6 +180,14 @@ func cmdRun(args []string) int {
 	}
 	if seen["no-screenshot"] {
 		cfg.Run.Screenshot = !noScreenshot
+	}
+	if attachCDP != "" {
+		cfg.Run.AttachCDP = attachCDP
+		cfg.Run.ReadOnly = true
+		cfg.Auth.Mode = "none"
+		cfg.Limits.Concurrency = 1
+		cfg.Run.Viewports = nil
+		cfg.Auth.Profiles = nil
 	}
 	if seen["read-only"] {
 		cfg.Run.ReadOnly = readOnlyRun

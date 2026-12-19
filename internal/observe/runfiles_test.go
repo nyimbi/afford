@@ -134,3 +134,14 @@ func TestSafeScreenshotRejectsTraversalAndNonPNG(t *testing.T) {
 		t.Fatal("non-png accepted")
 	}
 }
+
+func TestReadEventsDisclosesAnOffsetPastTheFile(t *testing.T) {
+	_, dir := runFixture(t)
+	page, err := ReadEvents(dir, 1<<30, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Truncated || len(page.Data) != 0 {
+		t.Fatalf("a stale offset must be disclosed, not silently empty: %+v", page)
+	}
+}

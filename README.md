@@ -17,7 +17,10 @@ afford doctor --config afford.toml          # browser, app and output checks
 afford run --config afford.toml
 afford run --profile ci-smoke --config afford.toml   # fast PR gate
 afford run --read-only --config afford.toml           # capture + crawl, no probing
+afford run --attach-cdp http://127.0.0.1:9222 --read-only  # reuse a signed-in Chrome
 afford serve --out .afford                  # read-only HTTP view for agents
+afford resume --run .afford/runs/<run-id>    # continue an interrupted run
+afford merge --runs a,b --out .afford        # combine sharded runs
 ```
 
 Prebuilt binaries for Linux (x86-64, arm64), macOS (Intel, Apple silicon) and
@@ -85,6 +88,32 @@ reach did not crash, fail, or go inert, and it prints what it did not test.
 `afford checks` prints every check the tool performs, with its code, severity and
 reason.
 
+## Speed, profiles and CI
+
+Three profiles set the budgets; explicit flags still win:
+
+| profile | pages | depth | workers | notes |
+|---|---|---|---|---|
+| `thorough` | 200 | 4 | 3 | current defaults, full a11y/keyboard/scroll/confirm |
+| `ci-standard` | 100 | 3 | 6 | shorter settles, keyboard capped at 60 tabs |
+| `ci-smoke` | 25 | 2 | 6 | no a11y/keyboard/scroll capture, fails on incomplete |
+
+Probe planning is on by default: a link already probed with the same element
+identity and target is verified with one HTTP request instead of a click and a
+fresh page load. On the canary fixture at a 12-page budget that cut action
+probes from 180 to 40 while the full canary still found 29/29 planted defects.
+`--no-dedupe-links` turns it off.
+
+`--read-only` skips control probes, input sweeps, form submission and the role
+pass while keeping the crawl, capture checks, links, screenshots, visual
+comparison and every gate. Measured on the same fixture: 18.8s full probe vs
+3.0s read-only, 12 pages each, with all remaining findings being page-level.
+That is roughly 6x; it is not a blanket 100x, because a probe costs a fresh load.
+
+For large apps: `--changed-routes-file` limits a scan to listed routes,
+`--shard-index/--shard-total` splits URLs deterministically, `afford merge`
+combines the reports, and `afford resume --run` continues from a checkpoint.
+
 ## What a run writes
 
 Under `.afford/runs/<run-id>/`:
@@ -96,7 +125,14 @@ Under `.afford/runs/<run-id>/`:
 - `junit.xml`: for CI test reporters
 - `results.sarif`: SARIF 2.1.0 for code scanning uploads
 - `run.jsonl`: the append-only event log the report is built from
+- `agent.md`: a read-only observation card for an agent
+- `run.toml`: the effective configuration for this run
+- `checkpoint.json`: resumable frontier and counters
+- `github-annotations.txt`: workflow commands, with `--github-annotations`
 - `screenshots/`: full-page PNG per page, with password fields masked
+
+At the artifact root, `<out>/latest.json` points at the newest run (and
+`<out>/latest` is a symlink where the platform supports one).
 
 `agent.md` is a paste-ready, read-only observation card for the run, including
 the `afford serve` and `afford mcp` entry points. `afford serve` exposes the run
@@ -150,7 +186,7 @@ is recovered by logging in again.
 
 ```toml
 [auth]
-mode = "form"            # none | form | basic | bearer | storage
+mode = "form"            # none | form | basic | bearer | storage | script
 login_url = "/login"
 # username_field = "input[name=email]"
 # password_field = "input[type=password]"
@@ -208,17 +244,22 @@ history.
 
 `afford init` writes a starter `afford.toml`. The interesting knobs:
 
+- `[run] profile`: `thorough`, `ci-standard`, `ci-smoke`
 - `[run] depth`: `smoke` (one payload per input), `standard` (boundaries and
   unicode), `deep` (injection sentinels)
+- `[run] read_only`, `dedupe_links`, `check_links`, `screenshot`, `scroll_capture`
+- `[run] proxy`, `block_hosts`, `extra_headers`, `ignore_https_errors`
+- `[run] wait_for_url`, `wait_timeout_secs`, `fail_on_incomplete`
+- `[fields]` valid-value overrides, `[actions]` fixed pre-probe clicks/fills
 - `[run] viewports`: extra `[width, height]` pairs, captured after the primary size
 - `[run] a11y`, `[run] keyboard`: switch the slower page audits off
 - `[limits] concurrency` and page budgets
 - `[scope]` include and exclude globs
-- `[uploads]` file fixtures, `[popups] mode`
+- `[uploads]` file fixtures (`by_name`, `by_accept`, `by_selector`), `[popups] mode`, `capture_early`
 - `[safety]` grants and `mutation_hosts`
 - `[readiness]` per-route render conditions
 - `[routes]` enumeration, `[fixtures]` hooks, `[privacy] mask`
-- `[visual]` baseline settings
+- `[visual]` baseline settings, including `ignore_antialiasing`
 
 The [user guide](docs/user-guide.md) documents every key.
 
@@ -275,7 +316,10 @@ Exit codes are the contract:
 
 `--fail-on` accepts `blocker`, `critical` (default), `major`, `minor`, `info`, or
 `never`. A run that captures no page exits 3: a clean report from a crawl that saw
-nothing is the failure mode this tool exists to avoid. See [`docs/ci.md`](docs/ci.md).
+nothing is the failure mode this tool exists to avoid. `--fail-on-incomplete`
+also exits 3 when budgets or the deadline leave work untested, and
+`--print-summary-json` prints one machine-readable object. See
+[`docs/ci.md`](docs/ci.md).
 
 ## Development
 

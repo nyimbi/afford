@@ -79,7 +79,7 @@ func usage() {
   afford doctor [--config afford.toml]    # browser, app and output checks
   afford merge --runs a,b,c --out DIR     # combine sharded run reports
   afford resume --run DIR                 # continue an interrupted run
-  afford serve [--out DIR] [--listen ADDR]  # read-only HTTP view of runs
+  afford serve [--out DIR] [--listen ADDR | --socket PATH]  # read-only HTTP view
   afford history [--out DIR]  recent runs and how each moved
   afford version
 
@@ -91,7 +91,7 @@ Run options:
   --max-pages N          page budget (default 200)
   --max-depth N          link depth (default 4)
   --concurrency N        parallel browser contexts (default 3)
-  --auth MODE            none | form | basic | bearer | storage
+  --auth MODE            none | form | basic | bearer | storage | script
   --login-url PATH       login page path (default /login)
   --storage-state PATH   reuse a saved session
   --username NAME        username (or AFFORD_USERNAME)
@@ -109,6 +109,13 @@ Run options:
   --no-baseline          ignore the findings baseline and suppression file
   --suppress PATH        suppression file (default afford.suppress.toml)
   --timeout SECONDS      hard wall for the whole run (0 disables)
+  --read-only            capture and crawl without probing controls or forms
+  --no-dedupe-links      probe every link instance instead of verifying repeats
+  --changed-routes-file PATH  scan only the routes listed in PATH
+  --max-routes-from-diff N    cap routes read from that file (default 50)
+  --discover             with a changed-routes file, crawl links beyond it
+  --shard-index N        zero-based shard index
+  --shard-total N        number of shards
   --wait-for-url URL     app URL polled before the browser starts
   --wait-timeout SECONDS how long to wait for the app (0 disables)
   --wait-interval-ms N   poll interval for --wait-timeout (default 1000)

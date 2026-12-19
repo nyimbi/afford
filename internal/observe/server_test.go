@@ -198,3 +198,11 @@ func TestHandlerOverUnixSocket(t *testing.T) {
 		t.Fatalf("unix socket guide = %d %q", resp.StatusCode, body)
 	}
 }
+
+func TestEventsHeaderDisclosesTruncation(t *testing.T) {
+	srv, _ := testServer(t)
+	code, _, hdr := get(t, srv.URL+"/"+testToken+"/runs/run-1/events?since=999999")
+	if code != 200 || hdr.Get("X-Truncated") != "1" {
+		t.Fatalf("truncation not disclosed: %d %q", code, hdr.Get("X-Truncated"))
+	}
+}
